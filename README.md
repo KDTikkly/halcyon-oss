@@ -1,2 +1,49 @@
-# halcyon
-Antigravity skill that operates macOS and Windows apps by reading interface text
+# Halcyon · 翠鸟
+
+给 Google Antigravity 用的技能：读界面文字来操作 Mac 和 Windows 应用。
+
+## 安装
+
+把整个 `halcyon` 文件夹放到个人技能目录，所有项目都能用。
+
+macOS：
+
+```bash
+mkdir -p ~/.gemini/config/skills && cp -R halcyon ~/.gemini/config/skills/ && python3 ~/.gemini/config/skills/halcyon/scripts/halcyon.py setup
+```
+
+Windows（PowerShell）：
+
+```powershell
+New-Item -ItemType Directory -Force "$HOME\.gemini\config\skills" | Out-Null; Copy-Item -Recurse -Force halcyon "$HOME\.gemini\config\skills\"; py -3 "$HOME\.gemini\config\skills\halcyon\scripts\halcyon.py" setup
+```
+
+只给一个项目用时，放到项目里的 `.agents/skills/halcyon`。
+
+然后在 Antigravity 里输入 `/halcyon 要做的事`，或直接描述任务。
+
+## 需要什么
+
+| | macOS | Windows 10 / 11 |
+|---|---|---|
+| Python | 3.8 以上（装了命令行工具就有） | 3.8 以上，从 python.org 或应用商店安装 |
+| 编译 | 有 `swiftc` 时在本机编译，否则用自带的成品 | 系统自带的 .NET Framework 编译器，不用安装 |
+| 权限 | 给 Antigravity 打开“辅助功能” | 不需要；操作以管理员运行的应用时除外 |
+
+界面助手第一次使用时在本机编译，放在 `~/.halcyon`。卸载时删掉技能文件夹和 `~/.halcyon`。
+
+## 测试情况
+
+- macOS：在 macOS 26（Apple 芯片）上实际用过。
+- Windows：代码已写好，还没有在真实的 Windows 上编译和运行过。
+- Gemini 接口：按官方文档编写，还没有用真实密钥调用过。
+- Antigravity：技能格式按官方文档编写，还没有在 Antigravity 里装过。
+
+## 做不了什么
+
+- 微信和企业微信（会封号），没有放行参数。
+- 不提供界面元素的窗口，例如多数游戏和部分自绘界面。
+- 密码框、验证码、支付信息。
+- 发送、删除、付款、提交这类步骤会先停下，等你同意。
+
+便宜模型的配置见 `references/models.md`。

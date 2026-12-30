@@ -4,7 +4,9 @@
 
 ## 安装
 
-把整个 `halcyon` 文件夹放到个人技能目录，所有项目都能用。
+先下载：`git clone https://github.com/KDTikkly/halcyon`，或点 Code → Download ZIP（解压后把文件夹改名为 `halcyon`）。
+
+然后把整个 `halcyon` 文件夹放到个人技能目录，所有项目都能用。
 
 macOS：
 
@@ -35,7 +37,7 @@ New-Item -ItemType Directory -Force "$HOME\.gemini\config\skills" | Out-Null; Co
 ## 测试情况
 
 - macOS：在 macOS 26（Apple 芯片）上实际用过。
-- Windows：代码已写好，还没有在真实的 Windows 上编译和运行过。
+- Windows：每次提交都在 GitHub 的 Windows Server 2025 上自动编译，并用记事本实测读界面、填写、打字、菜单、对话框和安全拦截。还没有在 Windows 10 / 11 的个人电脑上试过。
 - Gemini 接口：按官方文档编写，还没有用真实密钥调用过。
 - Antigravity：技能格式按官方文档编写，还没有在 Antigravity 里装过。
 

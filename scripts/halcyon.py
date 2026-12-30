@@ -106,7 +106,7 @@ The screenshot has a 0..1000 coordinate grid: (0,0) is the top-left corner of th
   - {"do":"move","x":500,"y":500} or {"do":"move_rel","dx":120,"dy":0,"ms":100} (aim/camera turn)
   - {"do":"hold","text":"d","ms":700} (holds hardware ScanCode key(s), e.g. w, a, s, d, space, right, shift+w)
   - {"do":"key","text":"enter"} (single tap using ScanCode)
-  - {"do":"pad_btn","text":"a","ms":120} (virtual Xbox 360 buttons: a, b, x, y, lb, rb, start, back, up, down, left, right, ls, rs, or combos like lb+a)
+  - {"do":"pad_btn","text":"a","ms":120} (virtual Xbox 360 buttons, ALWAYS put the name in "text": only a, b, x, y, lb, rb, start, back, up, down, left, right, ls, rs, or combos like lb+a; there is no space/enter key on the pad)
   - {"do":"pad_stick","stick":"left","x":0.0,"y":1.0,"ms":600} (virtual Xbox 360 left/right analog stick, x/y in -1.0..1.0)
   - {"do":"pad_trigger","stick":"right","value":1.0,"ms":250} (virtual Xbox 360 left/right trigger, value in 0.0..1.0)
   - {"do":"wait_ms","ms":250} (pause briefly to observe result)
@@ -1104,6 +1104,10 @@ class Halcyon:
                 ua = self.ax.ask({"op": "user_active"}, 5)
                 if ua.get("ok") and ua.get("active"): raise Stop(8, "收到紧急停止热键（Ctrl+Shift+F12 / Pause），已立即释放虚拟手柄并停止。")
                 if self.pad is None: self.pad = VirtualPad()
+                if not getattr(self, "pad_focused", False):
+                    ff = self.ax.ask({"op": "front"}, 15)  # XInput games ignore a virtual pad while unfocused; focus once, no mouse movement
+                    self.pad_focused = bool(ff.get("ok"))
+                if do == "pad_btn": text = text or str(s.get("button") or s.get("key") or s.get("label") or "")
                 self.dirty = True
                 if do == "pad_btn": return self.pad.press_btn(text, s.get("ms") or 120)
                 if do == "pad_stick": return self.pad.move_stick(s.get("stick") or "left", s.get("x") or 0.0, s.get("y") or 0.0, s.get("ms") or 400)

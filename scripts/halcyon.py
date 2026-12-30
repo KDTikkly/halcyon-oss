@@ -3,11 +3,28 @@
 A cheap model chooses the steps (run), or the calling agent does (look, do). Python 3.8+, no packages."""
 import argparse, base64, concurrent.futures, hashlib, json, os, queue, re, shutil, subprocess, sys, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request
 
+__version__ = "0.2.0"
 WIN, HERE = sys.platform == "win32", os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~/.halcyon"); BIN, CONFIG = os.path.join(HOME, "bin"), os.environ.get("HALCYON_CONFIG") or os.path.join(HOME, "config.json")
-STATE, LAST, HALT = os.path.join(HOME, "state.json"), os.path.join(HOME, "last.json"), os.path.join(HOME, "stop")
+STATE, LAST, HALT, USAGE = os.path.join(HOME, "state.json"), os.path.join(HOME, "last.json"), os.path.join(HOME, "stop"), os.path.join(HOME, "usage.json")
+USAGE_LOCK = threading.Lock()
 HEDGE = [1.5, 3.5, 6]  # seconds before the next model is asked as well; the first usable answer wins
 GEMINI = {"api": "openai", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"], "extra": {"reasoning_effort": "minimal"}}
+# Estimated USD per 1M tokens (input, output). Override per model via config.json "prices".
+PRICES = {
+    "gemini-3.1-flash-lite": (0.25, 1.50),
+    "gemini-3.1-flash-lite-preview": (0.25, 1.50),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-2.5-flash-lite": (0.10, 0.40),
+    "gemini-2.5-flash": (0.30, 2.50),
+    "gemini-3-flash-preview": (0.50, 3.00),
+    "gemini-3.5-flash": (1.50, 9.00),
+    "gemini-3.6-flash": (1.50, 9.00),
+    "gemini-3.7-flash": (1.50, 9.00),
+    "gemini-3.8-flash": (1.50, 9.00),
+    "gemini-2.5-pro": (1.25, 10.00),
+    "gemini-3.1-pro-preview": (2.00, 12.00),
+}
 # Never operated unless the user names them with --allow-app.
 BLOCKED = re.compile(r"terminal|终端|iterm|warp|ghostty|powershell|\bcmd\b|command prompt|命令提示符|regedit|注册表|registry editor|keychain|钥匙串|credential|凭据|password|密码|keepass|bitwarden|"
                      r"trading|broker|brokerage|券商|证券|claude|antigravity|script editor|脚本编辑器|automator|自动操作", re.I)
@@ -19,7 +36,7 @@ FILES = re.compile(r"finder|访达|explorer|资源管理器", re.I)
 RISKY = re.compile(r"发送|删除|移除|清空|抹掉|付款|支付|购买|下单|买入|卖出|转账|提交|发布|发表|确认|授权|允许|同意|退出登录|注销|卸载|安装|不存储|不保存|替换|合并|审批|结束任务|格式化|重置|重启|关机|批准|拒绝|"
                    r"發送|刪除|購買|下單|買入|賣出|轉賬|轉帳|發佈|發布|發表|確認|授權|允許|註銷|卸載|安裝|不儲存|替換|合併|審批|拒絕|"
                    r"\b(send|delete|remove|erase|trash|pay|buy|sell|purchase|order|transfer|submit|publish|post|confirm|authorize|allow|agree|accept|approve|reject|sign out|log ?out|uninstall|install|don.t save|replace|merge|deploy|end task|format|reset|restart|shut ?down)\b", re.I)
-# Buttons that change what customers see. Matched against the whole name, so a menu item such as 推送管理 is not stopped.
+# Buttons that change what customers see. Matched against the whole name, so a menu item such as 推送设置 is not stopped.
 LIVE = re.compile(r"(立即|一键|一鍵|批量|全部|强制|強制|重新|定时|定時|取消|确定|確定|審核|审核|设为|設為)*(上线|上線|下线|下線|上架|下架|推送|投放|群发|群發|通过|通過|驳回|駁回|撤回|撤销发布|置顶|置頂|封禁|解封|禁言|冻结|凍結|解冻|屏蔽|作废|作廢|终止|終止|go ?live|unpublish|push|push ?now|broadcast|ban|suspend|terminate|revoke)", re.I)
 # The lines that say which page is open. Safari calls its address field a smart search field.
 PAGE = re.compile(r"Window |(TextField|ComboBox) \"[^\"]*(地址|网址|網址|智能搜索|智慧型搜尋|address|url|smart search)", re.I)
@@ -111,20 +128,265 @@ def helper_path(force=False):
     os.replace(tmp, out); return out
 
 
+def split_route(entry):
+    if isinstance(entry, str) and entry.startswith(("free:", "paid:")): return tuple(entry.split(":", 1))
+    return None, entry
+
+
+def route_cfg(api, tier):
+    if tier and isinstance(api, dict) and isinstance(api.get("tiers"), dict) and tier in api["tiers"]: return api["tiers"][tier]
+    return api or {}
+
+
+def model_price(model, custom=None):
+    tables = [custom if isinstance(custom, dict) else {}, PRICES]
+    for tbl in tables:
+        v = tbl.get(model)
+        if isinstance(v, (list, tuple)) and len(v) == 2: return float(v[0]), float(v[1])
+    best = None
+    for tbl in tables:
+        for k, v in tbl.items():
+            if model.startswith(k) and isinstance(v, (list, tuple)) and len(v) == 2 and (best is None or len(k) > best[0]): best = (len(k), (float(v[0]), float(v[1])))
+    return best[1] if best else (1.0, 5.0)
+
+
+def estimate_cost(model, in_tok, out_tok, custom=None):
+    ip, op = model_price(model, custom)
+    return (in_tok * ip + out_tok * op) / 1_000_000.0
+
+
+def month_key(): return time.strftime("%Y-%m")
+
+
+def empty_usage(month):
+    return {"month": month, "paid_usd": 0.0, "paid_calls": 0, "paid_in": 0, "paid_out": 0, "free_calls": 0, "free_tokens": 0, "by_model": {}}
+
+
+def load_usage(month=None):
+    m = month or month_key(); d = load(USAGE)
+    if not isinstance(d, dict) or d.get("month") != m: return empty_usage(m)
+    out = empty_usage(m)
+    for k in out:
+        if k in d: out[k] = d[k]
+    if not isinstance(out["by_model"], dict): out["by_model"] = {}
+    return out
+
+
+def paid_spent(): return float(load_usage().get("paid_usd") or 0.0)
+
+
+def record_usage(tier, model, in_tok, out_tok, usd):
+    with USAGE_LOCK:
+        u = load_usage(); key = f"{tier}:{model}"
+        if tier == "paid":
+            u["paid_usd"] = round(float(u["paid_usd"]) + float(usd), 8)
+            u["paid_calls"] = int(u["paid_calls"]) + 1
+            u["paid_in"] = int(u["paid_in"]) + int(in_tok)
+            u["paid_out"] = int(u["paid_out"]) + int(out_tok)
+        else:
+            u["free_calls"] = int(u["free_calls"]) + 1
+            u["free_tokens"] = int(u["free_tokens"]) + int(in_tok) + int(out_tok)
+        row = u["by_model"].get(key)
+        if not isinstance(row, dict): row = {"calls": 0, "input_tokens": 0, "output_tokens": 0, "usd": 0.0}
+        row["calls"] = int(row.get("calls", 0)) + 1
+        row["input_tokens"] = int(row.get("input_tokens", 0)) + int(in_tok)
+        row["output_tokens"] = int(row.get("output_tokens", 0)) + int(out_tok)
+        row["usd"] = round(float(row.get("usd", 0.0)) + (float(usd) if tier == "paid" else 0.0), 8)
+        u["by_model"][key] = row
+        os.makedirs(os.path.dirname(USAGE) or ".", exist_ok=True)
+        tmp = f"{USAGE}.{threading.get_ident()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f: json.dump(u, f, ensure_ascii=False, indent=2)
+        if not WIN: os.chmod(tmp, 0o600)
+        os.replace(tmp, USAGE)
+
+
+def check_https(base_url, allow_http=False):
+    where = urllib.parse.urlsplit(base_url)
+    if where.scheme != "https" and where.hostname not in ("localhost", "127.0.0.1", "::1") and not allow_http:
+        raise Stop(2, "便宜模型的地址不是 https，界面文字会明文传输。换成 https；确定安全时在 config.json 加 \"allow_http\": true。")
+
+
+def resolve_tier(spec, defaults, allow_http=False):
+    if not isinstance(spec, dict): return None
+    base = {k: defaults[k] for k in ("api", "base_url", "models", "extra", "model_extra") if k in defaults}
+    if not spec.get("base_url") and not base.get("base_url"): base = {**GEMINI, **base}
+    elif spec.get("base_url") and not spec.get("api") and not base.get("api"): base["api"] = "openai"
+    merged = {**base, **spec}
+    if "extra" not in spec and "extra" in base: merged["extra"] = dict(base["extra"])
+    if "model_extra" not in spec and "model_extra" in base: merged["model_extra"] = dict(base["model_extra"])
+    key = merged.get("key") or os.environ.get(merged.get("key_env") or "", "")
+    if not key or not merged.get("base_url") or not merged.get("models"): return None
+    check_https(merged["base_url"], merged.get("allow_http") or allow_http)
+    return {**merged, "key": key, "base_url": merged["base_url"].rstrip("/"), "models": list(merged["models"])}
+
+
 def provider():
-    """Where the cheap model is, or None. A key is read, never printed."""
+    """Where the cheap model(s) live, or None. Keys are read, never printed."""
     c = load(CONFIG)
+    budget = float(c["monthly_budget_usd"]) if c.get("monthly_budget_usd") is not None else None
+    prices = c.get("prices") if isinstance(c.get("prices"), dict) else {}
+    allow_http = bool(c.get("allow_http"))
     if c.get("from_claude_settings"):  # an Anthropic-compatible gateway already set up for Claude Code
         env = load(os.path.expanduser("~/.claude/settings.json")).get("env", {})
-        c = {"api": "anthropic", "base_url": env.get("ANTHROPIC_BASE_URL"), "key": env.get("ANTHROPIC_AUTH_TOKEN"), **{k: v for k, v in c.items() if k in ("models", "extra", "model_extra")}}
-    elif not c.get("base_url"):
-        key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-        c = {**GEMINI, **{k: v for k, v in c.items() if k in ("models", "extra")}, "key": key}
+        c = {"api": "anthropic", "base_url": env.get("ANTHROPIC_BASE_URL"), "key": env.get("ANTHROPIC_AUTH_TOKEN"), **{k: v for k, v in c.items() if k in ("models", "extra", "model_extra", "hedge", "allow_http")}}
+        key = c.get("key") or ""
+        if not key or not c.get("base_url") or not c.get("models"): return None
+        check_https(c["base_url"], c.get("allow_http"))
+        out = {**c, "key": key, "base_url": c["base_url"].rstrip("/"), "prices": prices}
+        if budget is not None: out["monthly_budget_usd"] = budget
+        return out
+    if "free" in c or "paid" in c:
+        defaults = {k: c[k] for k in ("api", "base_url", "extra", "model_extra") if k in c}
+        if not defaults.get("base_url"): defaults = {**GEMINI, **defaults}
+        tiers = {}
+        for name in ("free", "paid"):
+            if isinstance(c.get(name), dict):
+                t = resolve_tier(c[name], defaults, allow_http)
+                if t: tiers[name] = t
+        if not tiers: return None
+        primary = tiers.get("free") or tiers.get("paid")
+        return {
+            **primary,
+            "tiers": tiers,
+            "monthly_budget_usd": budget,
+            "paid_modes": list(c.get("paid_modes", ["watch"])),
+            "paid_for_pictures": bool(c.get("paid_for_pictures", True)),
+            "hedge": bool(c.get("hedge", False)),
+            "prices": prices,
+            "free_configured": isinstance(c.get("free"), dict),
+            "paid_configured": isinstance(c.get("paid"), dict),
+            "free_key_env": (c.get("free") or {}).get("key_env", "") if isinstance(c.get("free"), dict) else "",
+            "paid_key_env": (c.get("paid") or {}).get("key_env", "") if isinstance(c.get("paid"), dict) else "",
+        }
+    if not c.get("base_url"):
+        free_key = os.environ.get("GEMINI_FREE_API_KEY") or ""
+        paid_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
+        base = {**GEMINI, **{k: v for k, v in c.items() if k in ("models", "extra", "model_extra")}}
+        if free_key and paid_key:
+            check_https(base["base_url"], allow_http)
+            tiers = {"free": {**base, "key": free_key, "base_url": base["base_url"].rstrip("/")}, "paid": {**base, "key": paid_key, "base_url": base["base_url"].rstrip("/")}}
+            return {**tiers["free"], "tiers": tiers, "monthly_budget_usd": budget, "paid_modes": list(c.get("paid_modes", ["watch"])), "paid_for_pictures": bool(c.get("paid_for_pictures", True)), "hedge": bool(c.get("hedge", False)), "prices": prices, "free_configured": True, "paid_configured": True, "free_key_env": "GEMINI_FREE_API_KEY", "paid_key_env": "GEMINI_API_KEY"}
+        if free_key:
+            check_https(base["base_url"], allow_http)
+            t = {**base, "key": free_key, "base_url": base["base_url"].rstrip("/")}
+            return {**t, "tiers": {"free": t}, "monthly_budget_usd": budget, "paid_modes": list(c.get("paid_modes", ["watch"])), "paid_for_pictures": bool(c.get("paid_for_pictures", True)), "hedge": bool(c.get("hedge", False)), "prices": prices, "free_configured": True, "paid_configured": False, "free_key_env": "GEMINI_FREE_API_KEY", "paid_key_env": ""}
+        if paid_key and budget is not None:
+            check_https(base["base_url"], allow_http)
+            t = {**base, "key": paid_key, "base_url": base["base_url"].rstrip("/")}
+            return {**t, "tiers": {"paid": t}, "monthly_budget_usd": budget, "paid_modes": list(c.get("paid_modes", ["watch"])), "paid_for_pictures": bool(c.get("paid_for_pictures", True)), "hedge": bool(c.get("hedge", False)), "prices": prices, "free_configured": False, "paid_configured": True, "free_key_env": "", "paid_key_env": "GEMINI_API_KEY"}
+        c = {**base, "key": paid_key}
     key = c.get("key") or os.environ.get(c.get("key_env") or "", "")
     if not key or not c.get("base_url") or not c.get("models"): return None
-    where = urllib.parse.urlsplit(c["base_url"])
-    if where.scheme != "https" and where.hostname not in ("localhost", "127.0.0.1", "::1") and not c.get("allow_http"): raise Stop(2, "便宜模型的地址不是 https，界面文字会明文传输。换成 https；确定安全时在 config.json 加 \"allow_http\": true。")
-    return {**c, "key": key, "base_url": c["base_url"].rstrip("/")}
+    check_https(c["base_url"], allow_http)
+    out = {**c, "key": key, "base_url": c["base_url"].rstrip("/"), "prices": prices}
+    if budget is not None: out["monthly_budget_usd"] = budget
+    return out
+
+
+def build_chain(a, api):
+    """Build ordered list of route entries (e.g. 'free:model', 'paid:model', or legacy 'model')."""
+    if not api: return []
+    req_model = getattr(a, "model", None)
+    tiers = api.get("tiers")
+    if not isinstance(tiers, dict): return [req_model] if req_model else list(api["models"])
+    mode = getattr(a, "_mode", "run")
+    req_tier = getattr(a, "tier", "auto") or "auto"
+    is_advanced = (mode in api.get("paid_modes", ["watch"])) or (bool(getattr(a, "send_picture", False)) and api.get("paid_for_pictures", True))
+    if req_tier == "free":
+        if "free" not in tiers: raise Stop(2, f"未配置或未设置免费层 Key（{api.get('free_key_env') or 'GEMINI_FREE_API_KEY'}），无法使用 --tier free。")
+        return [f"free:{m}" for m in ([req_model] if req_model else tiers["free"]["models"])]
+    if req_tier == "paid":
+        if "paid" not in tiers: raise Stop(2, f"未配置或未设置付费层 Key（{api.get('paid_key_env') or 'GEMINI_API_KEY'}），无法使用 --tier paid。")
+        return [f"paid:{m}" for m in ([req_model] if req_model else tiers["paid"]["models"])]
+    if req_model:
+        if not is_advanced and "free" in tiers and req_model in tiers["free"]["models"]:
+            return [f"free:{req_model}"] + ([f"paid:{req_model}"] if "paid" in tiers else [])
+        if "paid" in tiers: return [f"paid:{req_model}"]
+        return [f"free:{req_model}"]
+    if is_advanced and "paid" in tiers: return [f"paid:{m}" for m in tiers["paid"]["models"]]
+    out = []
+    if "free" in tiers: out += [f"free:{m}" for m in tiers["free"]["models"]]
+    if "paid" in tiers: out += [f"paid:{m}" for m in tiers["paid"]["models"]]
+    return out
+
+
+def usage_summary(api=None):
+    if api is None:
+        try: api = provider()
+        except Stop: api = None
+    u = load_usage()
+    tiers = api.get("tiers") if isinstance(api, dict) and isinstance(api.get("tiers"), dict) else None
+    budget = api.get("monthly_budget_usd") if isinstance(api, dict) else None
+    paid_enabled = bool(tiers and "paid" in tiers) or (bool(api) and not tiers)
+    free_enabled = bool(tiers and "free" in tiers)
+    spent = round(float(u["paid_usd"]), 6)
+    rem = round(max(0.0, float(budget) - spent), 6) if budget is not None else None
+    pct = round(min(999.0, spent / float(budget) * 100.0), 2) if budget and float(budget) > 0 else (0.0 if budget is not None else None)
+    rows = []
+    for k, v in u["by_model"].items():
+        t, m = split_route(k)
+        rows.append({"route": k, "tier": t or "paid", "model": m, "calls": int(v.get("calls", 0)), "input_tokens": int(v.get("input_tokens", 0)), "output_tokens": int(v.get("output_tokens", 0)), "usd": round(float(v.get("usd", 0.0)), 6)})
+    rows.sort(key=lambda r: (-r["usd"], -r["calls"], r["route"]))
+    return {
+        "version": __version__,
+        "month": u["month"],
+        "config_path": CONFIG,
+        "usage_path": USAGE,
+        "free": {
+            "enabled": free_enabled,
+            "configured": bool(api.get("free_configured")) if isinstance(api, dict) else False,
+            "key_env": (api.get("free_key_env") or "GEMINI_FREE_API_KEY") if isinstance(api, dict) else "GEMINI_FREE_API_KEY",
+            "models": list(tiers["free"]["models"]) if free_enabled else [],
+            "calls": int(u["free_calls"]),
+            "tokens": int(u["free_tokens"]),
+        },
+        "paid": {
+            "enabled": paid_enabled,
+            "key_env": (api.get("paid_key_env") or "GEMINI_API_KEY") if isinstance(api, dict) else "GEMINI_API_KEY",
+            "models": list(tiers["paid"]["models"]) if (tiers and "paid" in tiers) else (list(api["models"]) if (api and not tiers) else []),
+            "calls": int(u["paid_calls"]),
+            "input_tokens": int(u["paid_in"]),
+            "output_tokens": int(u["paid_out"]),
+            "spent_usd": spent,
+            "budget_usd": round(float(budget), 4) if budget is not None else None,
+            "remaining_usd": rem,
+            "pct": pct,
+            "blocked": bool(budget is not None and spent >= float(budget)),
+        },
+        "policy": {
+            "paid_modes": list(api.get("paid_modes", ["watch"])) if isinstance(api, dict) else ["watch"],
+            "paid_for_pictures": bool(api.get("paid_for_pictures", True)) if isinstance(api, dict) else True,
+            "hedge": bool(api.get("hedge", True)) if isinstance(api, dict) else True,
+        },
+        "by_model": rows,
+    }
+
+
+def usage_cmd(as_json=False):
+    s = usage_summary()
+    if as_json:
+        print(json.dumps(s, ensure_ascii=False, indent=2)); return
+    p, f = s["paid"], s["free"]
+    print(f"Halcyon v{s['version']} · {s['month']} 额度消耗")
+    if p["budget_usd"] is not None:
+        ratio = min(1.0, p["spent_usd"] / p["budget_usd"]) if p["budget_usd"] > 0 else 1.0
+        filled = int(round(ratio * 20)); bar = "█" * filled + "░" * (20 - filled)
+        state = "⛔ 已达上限" if p["blocked"] else "正常"
+        print(f"付费层：[{bar}] ${p['spent_usd']:.4f} / ${p['budget_usd']:.2f}（剩余 ${p['remaining_usd']:.4f}，{p['pct']:.1f}%，{state}）")
+    else:
+        print(f"付费层：${p['spent_usd']:.4f}（未设置月度预算上限）")
+    print(f"  调用 {p['paid_calls'] if 'paid_calls' in p else p['calls']} 次 · 输入 {p['input_tokens']:,} · 输出 {p['output_tokens']:,} tokens")
+    if f["enabled"]:
+        print(f"免费层：已启用（{'、'.join(f['models'])}）· 调用 {f['calls']} 次 · {f['tokens']:,} tokens（$0）")
+    else:
+        print(f"免费层：未设置 {f['key_env']}（当前所有请求走付费层并计入本地预算）")
+    if s["by_model"]:
+        print("按模型明细：")
+        for r in s["by_model"]:
+            cost_s = f"${r['usd']:.4f}" if r["tier"] == "paid" else "$0"
+            print(f"  - {r['tier']}:{r['model']} · {r['calls']} 次 · {r['input_tokens'] + r['output_tokens']:,} tokens · {cost_s}")
+    else:
+        print("本月暂无调用记录。")
 
 
 BAN = "微信禁止用 Halcyon 操作（会封号），不能放行。"
@@ -258,8 +520,8 @@ class Halcyon:
         self.mask = Mask(getattr(a, "task", ""), not a.show_private)
         self.spots, self.first, self.seeing, self.blind = [], 0, a.see, ""
         self.log, self.elems, self.labels, self.menus, self.find = [], [], [], [], ""
-        self.dirty, self.calls, self.tokens, self.t_model, self.saved = False, 0, 0, 0.0, None
-        self.chain = [a.model] if getattr(a, "model", None) else list(api["models"]) if api else []
+        self.dirty, self.calls, self.tokens, self.t_model, self.saved, self.cost = False, 0, 0, 0.0, None, 0.0
+        self.chain = build_chain(a, api)
         self.down = {m: t for m, t in load(STATE).get("down", {}).items() if time.time() - t < 300}
         self.model = next((m for m in self.chain if m not in self.down), self.chain[0]) if self.chain else ""
         self.ax = Helper([helper_path()])
@@ -381,20 +643,29 @@ class Halcyon:
         print(f"（{why}，换 {self.model}）", flush=True); return True
 
     def request(self, model, user, box, how=None):
-        system, tool, _, _ = how or self.HOW; name, claude = tool["name"], self.api["api"] == "anthropic"
+        tier, real_model = split_route(model)
+        c = route_cfg(self.api, tier)
+        is_paid = tier == "paid" or (tier is None and (self.api or {}).get("monthly_budget_usd") is not None)
+        cap = (self.api or {}).get("monthly_budget_usd")
+        if is_paid and cap is not None:
+            spent = paid_spent()
+            if spent >= float(cap):
+                box.put((model, None, f"BUDGET_EXCEEDED: 本月付费预算已达上限（预估已用 ${spent:.2f} / ${float(cap):.2f}）"))
+                return
+        system, tool, _, _ = how or self.HOW; name, claude = tool["name"], c["api"] == "anthropic"
         parts = user if isinstance(user, list) else ([{"png": self.png}] if self.png else []) + [user]; pictures = any(isinstance(p, dict) for p in parts)
         def part(p):
             if isinstance(p, str): return {"type": "text", "text": p}
             (kind, data), = p.items(); kind = "image/jpeg" if kind == "jpg" else "image/png"
             return {"type": "image", "source": {"type": "base64", "media_type": kind, "data": data}} if claude else {"type": "image_url", "image_url": {"url": f"data:{kind};base64,{data}"}}
         user = [part(p) for p in parts] if pictures else "\n".join(parts)
-        c = self.api; extra = {**c.get("extra", {}), **c.get("model_extra", {}).get(model, {})}
+        extra = {**c.get("extra", {}), **c.get("model_extra", {}).get(real_model, {})}
         if c["api"] == "anthropic":
             url, head = "/v1/messages", {"anthropic-version": "2023-06-01", "x-api-key": c["key"], "Authorization": "Bearer " + c["key"]}
-            body = {"model": model, "max_tokens": 3000, "system": system, "tools": [tool], "messages": [{"role": "user", "content": user}], **extra}
+            body = {"model": real_model, "max_tokens": 3000, "system": system, "tools": [tool], "messages": [{"role": "user", "content": user}], **extra}
         else:
             url, head = "/chat/completions", {"Authorization": "Bearer " + c["key"]}
-            body = {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}], "tool_choice": {"type": "function", "function": {"name": name}},
+            body = {"model": real_model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}], "tool_choice": {"type": "function", "function": {"name": name}},
                     "tools": [{"type": "function", "function": {"name": name, "description": tool["description"], "parameters": tool["input_schema"]}}], **extra}
         if "tool_choice" in extra and extra["tool_choice"].get("name"): body["tool_choice"] = {**extra["tool_choice"], "name": name}
         req = urllib.request.Request(c["base_url"] + url, json.dumps(body).encode(), {**head, "content-type": "application/json", "User-Agent": "halcyon/1"})
@@ -413,33 +684,76 @@ class Halcyon:
 
     def ask_models(self, user, how=None):
         patience = (how or self.HOW)[3]
-        line = self.chain[self.chain.index(self.model):]
-        box, asked, open_, t0, err = queue.Queue(), 0, 0, time.time(), None
+        idx = self.chain.index(self.model) if self.model in self.chain else 0
+        line = self.chain[idx:]
+        allow_hedge = bool((self.api or {}).get("hedge", True))
+        box, asked, open_, t0, err, budget_err, skip_paid, last_tier = queue.Queue(), 0, 0, time.time(), None, None, False, None
+        def next_index():
+            nonlocal asked
+            while asked < len(line):
+                if skip_paid and split_route(line[asked])[0] == "paid": asked += 1; continue
+                return asked
+            return None
         def start():
-            nonlocal asked, open_
-            threading.Thread(target=self.request, args=(line[asked], user, box, *([how] if how else [])), daemon=True).start(); asked += 1; open_ += 1
+            nonlocal asked, open_, last_tier
+            i = next_index()
+            if i is None: return False
+            route = line[i]; tier, real_model = split_route(route)
+            if last_tier == "free" and tier == "paid" and not getattr(self.a, "quiet", False):
+                print(f"（免费层暂不可用，切换付费层 {real_model}）", flush=True)
+            last_tier = tier; asked = i + 1; open_ += 1
+            threading.Thread(target=self.request, args=(route, user, box, *([how] if how else [])), daemon=True).start()
+            return True
         start()
         while open_:
-            try: model, r, e = box.get(timeout=patience * HEDGE[min(asked, len(HEDGE)) - 1] if asked < len(line) else 35 if patience == 1 else 95)
+            can_hedge = allow_hedge and asked < len(line) and last_tier == split_route(line[asked])[0] and not (skip_paid and split_route(line[asked])[0] == "paid")
+            wait = patience * HEDGE[min(asked, len(HEDGE)) - 1] if can_hedge else (35 if patience == 1 else 95)
+            try: model, r, e = box.get(timeout=wait)
             except queue.Empty:
-                if asked >= len(line): break
-                start(); continue
+                if not can_hedge or not start(): break
+                continue
             open_ -= 1
-            steps = self.steps(r, (how or self.HOW)[2]) if r else []
+            steps = self.steps(r, (how or self.HOW)[2], route=model) if r else []
             if steps:
                 self.t_model += time.time() - t0; self.calls += 1
-                if model != line[0]: self.down[line[0]] = time.time(); self.model = model  # the first one is slow now; leave it for a while
+                if model != line[0]:
+                    if split_route(line[0])[0] == split_route(model)[0]: self.down[line[0]] = time.time()  # the first one is slow now; leave it for a while
+                    self.model = model
                 for s in steps: s["_turn"] = self.calls
                 return steps
-            if e: err = e; self.down[model] = time.time()
-            if not open_ and asked < len(line): start()
+            if e:
+                if e.startswith("BUDGET_EXCEEDED:"):
+                    budget_err = e; skip_paid = True
+                else:
+                    err = e
+                    self.down[model] = time.time() - 240 if ("429" in e or "RESOURCE_EXHAUSTED" in e) else time.time()
+            if not open_: start()
         self.t_model += time.time() - t0
+        if budget_err and not err:
+            has_free = isinstance((self.api or {}).get("tiers"), dict) and "free" in self.api["tiers"]
+            tip = "可改用 --tier free 继续免费运行，" if has_free else ""
+            raise Stop(2, f"{budget_err}。{tip}下月自动重置；如需调整请修改 {CONFIG}。")
         if err: raise Stop(1, f"模型没有响应：{err}")
+        if budget_err:
+            raise Stop(2, f"{budget_err}。下月自动重置；如需调整请修改 {CONFIG}。")
         self.calls += 1; return []
 
-    def steps(self, r, clean=tidy):
+    def steps(self, r, clean=tidy, route=None):
         """The steps in a model's answer, in either API format."""
-        u = r.get("usage") or {}; self.tokens += sum(u.get(k) or 0 for k in ("input_tokens", "output_tokens", "prompt_tokens", "completion_tokens"))
+        u = r.get("usage") or {}
+        in_tok = int(u.get("input_tokens") or 0) + int(u.get("prompt_tokens") or 0)
+        out_tok = int(u.get("output_tokens") or 0) + int(u.get("completion_tokens") or 0)
+        with USAGE_LOCK:
+            self.tokens += in_tok + out_tok
+        if route and (in_tok or out_tok) and isinstance(self.api, dict):
+            tier, real_model = split_route(route)
+            if tier == "paid" or (tier is None and self.api.get("monthly_budget_usd") is not None):
+                usd = estimate_cost(real_model, in_tok, out_tok, self.api.get("prices"))
+                record_usage("paid", real_model, in_tok, out_tok, usd)
+                with USAGE_LOCK:
+                    self.cost = getattr(self, "cost", 0.0) + usd
+            elif tier == "free":
+                record_usage("free", real_model, in_tok, out_tok, 0.0)
         calls = [c.get("input") for c in r.get("content") or [] if isinstance(c, dict) and c.get("type") == "tool_use"]
         for c in r.get("choices") or []: calls += [t["function"].get("arguments") for t in (c.get("message") or {}).get("tool_calls") or []]
         for c in calls:
@@ -814,39 +1128,58 @@ class Watcher(Halcyon):
 
 def setup():
     p = helper_path(force=not WIN); h = Helper([p]); r = h.ask({"op": "trusted"}); ok = r.get("trusted"); h.p.stdin.close(); api = provider()
-    print("✅ 界面助手可用"); print("✅ 有界面操作权限" if ok else "⛔ 缺辅助功能权限：系统设置 → 隐私与安全性 → 辅助功能，打开运行 Halcyon 的应用（例如 Antigravity）")
+    print(f"✅ 界面助手可用（Halcyon v{__version__}）"); print("✅ 有界面操作权限" if ok else "⛔ 缺辅助功能权限：系统设置 → 隐私与安全性 → 辅助功能，打开运行 Halcyon 的应用（例如 Antigravity）")
     print("✅ 能识别画面" if r.get("sees") else "ℹ️  不能识别画面（可选）：系统设置 → 隐私与安全性 → 屏幕录制，打开运行 Halcyon 的应用后重开它" if not WIN else "ℹ️  不能识别画面：文字识别没有编译成功，或 Windows 没有装文字识别语言包")
-    print(f"✅ 便宜模型：{'、'.join(api['models'])}（界面文字会发给 {urllib.parse.urlsplit(api['base_url']).hostname}，手机号、邮箱、卡号等先遮住）" if api else "ℹ️  没有配置便宜模型：用 look / do，由当前助手自己操作（见 references/models.md）")
+    if api and (isinstance(api.get("tiers"), dict) or api.get("monthly_budget_usd") is not None):
+        s = usage_summary(api); f, pa = s["free"], s["paid"]
+        if f["enabled"]:
+            print(f"✅ 免费层：{'、'.join(f['models'])}（{f['key_env']} · 本月 {f['calls']} 次 / {f['tokens']:,} tokens）")
+        else:
+            print(f"ℹ️  免费层未设置 {f['key_env']}：当前请求走付费层并计入本地预算")
+        if pa["enabled"]:
+            cap = f" / ${pa['budget_usd']:.2f}（剩余 ${pa['remaining_usd']:.4f}）" if pa["budget_usd"] is not None else ""
+            flag = "⛔ 已达上限" if pa["blocked"] else "✅"
+            print(f"{flag} 付费层：{'、'.join(pa['models'])}（本月预估 ${pa['spent_usd']:.4f}{cap}）")
+        print(f"ℹ️  路由策略：{'、'.join(s['policy']['paid_modes'])} 模式{'与发图' if s['policy']['paid_for_pictures'] else ''}走付费层，并发竞速{'开启' if s['policy']['hedge'] else '关闭'}")
+    else:
+        print(f"✅ 便宜模型：{'、'.join(api['models'])}（界面文字会发给 {urllib.parse.urlsplit(api['base_url']).hostname}，手机号、邮箱、卡号等先遮住）" if api else "ℹ️  没有配置便宜模型：用 look / do，由当前助手自己操作（见 references/models.md）")
     sys.exit(0 if ok else 2)
 
 
 def main():
     for s in (sys.stdout, sys.stderr, sys.stdin):
         if hasattr(s, "reconfigure"): s.reconfigure(encoding="utf-8", errors="replace")
-    mode = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in ("look", "do", "run", "watch", "setup", "stop") else "run"
+    if len(sys.argv) > 1 and sys.argv[1] in ("--version", "-V"): print(f"halcyon {__version__}"); return
+    mode = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in ("look", "do", "run", "watch", "setup", "stop", "usage") else "run"
     argv = sys.argv[2:] if len(sys.argv) > 1 and sys.argv[1] == mode else sys.argv[1:]
-    p = argparse.ArgumentParser(prog="halcyon", description="读界面文字来操作 Mac 和 Windows 应用。用法：run \"任务\"（便宜模型连续操作）| look（列出界面）| do（执行给定步骤）| watch \"问题\" 视频文件（看长视频并回答）| stop（让正在运行的停下）| setup（检查安装）")
+    p = argparse.ArgumentParser(prog="halcyon", description="读界面文字来操作 Mac 和 Windows 应用。用法：run \"任务\"（便宜模型连续操作）| look（列出界面）| do（执行给定步骤）| watch \"问题\" 视频文件（看长视频并回答）| usage（查看本月额度消耗）| stop（让正在运行的停下）| setup（检查安装）")
+    if mode == "usage":
+        p.add_argument("--json", action="store_true", help="输出 JSON 格式的本月额度消耗")
     if mode == "run":
         p.add_argument("--send-picture", action="store_true", help="把窗口画面发给模型看图标，识别到的个人信息先涂黑（仅在用户明确同意后）"); p.add_argument("task"); p.add_argument("--model"); p.add_argument("--turns", type=int, default=20)
+        p.add_argument("--tier", choices=("auto", "free", "paid"), default="auto", help="路由层级：auto 自动分流 / free 仅免费层 / paid 仅付费层")
     if mode == "watch":
         p.add_argument("task", help="想从视频里知道什么"); p.add_argument("file", nargs="?", default="", help="视频文件；不给时用 --app 看一个窗口"); p.add_argument("--model")
+        p.add_argument("--tier", choices=("auto", "free", "paid"), default="auto", help="路由层级：auto 自动分流 / free 仅免费层 / paid 仅付费层")
         p.add_argument("--start", help="从哪里开始看，如 12:30"); p.add_argument("--end", help="看到哪里"); p.add_argument("--frames", type=int, default=300, help="最多看多少个画面；越多越细，也越慢"); p.add_argument("--size", type=int, default=768, help="发给模型的画面最长边")
         p.add_argument("--subtitles", help="字幕文件（.srt 或 .vtt）；同名字幕会自动使用"); p.add_argument("--save", help="把时间线存成文件"); p.add_argument("--notes", help="用以前存的时间线回答，不再看视频")
         p.add_argument("--minutes", type=float, default=10, help="看窗口多少分钟"); p.add_argument("--every", type=float, default=2, help="看窗口时每几秒看一眼")
     if mode == "do": p.add_argument("steps", help="JSON 数组，或 - 从标准输入读，或 @文件")
-    p.add_argument("--app", required=mode in ("look", "do"), help="从哪个应用开始"); p.add_argument("--dry-run", action="store_true", help="只看打算做什么，不执行")
-    p.add_argument("--find", default="", help="look 时只列包含这个词的元素")
-    p.add_argument("--allow", action="append", default=[], metavar="文字", help="放行包含这段文字的敏感步骤（仅在用户明确同意后；每个只放行一步）")
-    p.add_argument("--allow-app", action="append", default=[], metavar="应用"); p.add_argument("--quiet", action="store_true")
-    p.add_argument("--see", action="store_true", help="同时识别画面上的文字和图标；元素太少时会自动这样做")
-    p.add_argument("--allow-icons", action="store_true", help="允许按没有名字的图标（仅在用户明确同意后）")
-    if mode in ("look", "do"): p.add_argument("--picture", default="", metavar="文件", help="把带编号的窗口画面存成 PNG，识别到的个人信息先涂黑")
-    p.add_argument("--read-only", action="store_true", help="只看：禁止点击、输入、菜单和打开网址")
-    p.add_argument("--on", action="append", default=[], metavar="文字", help="每次操作前核对：最前面窗口的标题或网址要包含这段文字，否则停下")
-    p.add_argument("--show-private", action="store_true", help="不遮住手机号、邮箱、卡号等（仅在用户明确同意后）")
+    if mode != "usage":
+        p.add_argument("--app", required=mode in ("look", "do"), help="从哪个应用开始"); p.add_argument("--dry-run", action="store_true", help="只看打算做什么，不执行")
+        p.add_argument("--find", default="", help="look 时只列包含这个词的元素")
+        p.add_argument("--allow", action="append", default=[], metavar="文字", help="放行包含这段文字的敏感步骤（仅在用户明确同意后；每个只放行一步）")
+        p.add_argument("--allow-app", action="append", default=[], metavar="应用"); p.add_argument("--quiet", action="store_true")
+        p.add_argument("--see", action="store_true", help="同时识别画面上的文字和图标；元素太少时会自动这样做")
+        p.add_argument("--allow-icons", action="store_true", help="允许按没有名字的图标（仅在用户明确同意后）")
+        if mode in ("look", "do"): p.add_argument("--picture", default="", metavar="文件", help="把带编号的窗口画面存成 PNG，识别到的个人信息先涂黑")
+        p.add_argument("--read-only", action="store_true", help="只看：禁止点击、输入、菜单和打开网址")
+        p.add_argument("--on", action="append", default=[], metavar="文字", help="每次操作前核对：最前面窗口的标题或网址要包含这段文字，否则停下")
+        p.add_argument("--show-private", action="store_true", help="不遮住手机号、邮箱、卡号等（仅在用户明确同意后）")
     if mode == "stop": os.makedirs(HOME, exist_ok=True); open(HALT, "w").close(); print("已通知正在运行的 Halcyon 停止。"); return
-    a = p.parse_args(argv); t0 = time.time(); h, code, msg = None, 1, ""
+    a = p.parse_args(argv); a._mode = mode; t0 = time.time(); h, code, msg = None, 1, ""
     try:
+        if mode == "usage": usage_cmd(a.json); return
         if mode == "setup": setup()
         steps = []
         if mode == "do":
@@ -876,7 +1209,16 @@ def main():
     if h:
         h.close()
         if mode == "watch" and h.tried: print(f"[本机扫了 {h.scanned} 个画面，细看 {h.tried} 个，其中 {h.seen} 个画面不同]")
-        if mode in ("run", "watch"): print(f"[{h.model} · {h.calls} 次调用 · {time.time() - t0:.1f} 秒（模型 {h.t_model:.1f}）· {h.tokens} tokens]")
+        if mode in ("run", "watch"):
+            cost_info = ""
+            if isinstance(h.api, dict) and (isinstance(h.api.get("tiers"), dict) or h.api.get("monthly_budget_usd") is not None):
+                cap = h.api.get("monthly_budget_usd")
+                if h.cost > 0 or cap is not None:
+                    month_txt = f" · 本月付费 ${paid_spent():.4f}/${float(cap):.2f}" if cap is not None else f" · 本月付费 ${paid_spent():.4f}"
+                    cost_info = f" · 本次约 ${h.cost:.4f}{month_txt}"
+                else:
+                    cost_info = " · 本次 $0（免费层）"
+            print(f"[{h.model} · {h.calls} 次调用 · {time.time() - t0:.1f} 秒（模型 {h.t_model:.1f}）· {h.tokens} tokens{cost_info}]")
     sys.exit(code)
 
 

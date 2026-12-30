@@ -1,0 +1,21 @@
+# Python caches
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Local secrets & runtime state
+config.json
+usage.json
+state.json
+last.json
+stop
+lock
+.env
+.env.*
+
+# Build artifacts & OS noise
+*.exe
+*.new
+.DS_Store
+Thumbs.db

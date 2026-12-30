@@ -11,6 +11,19 @@ description: Operates desktop apps on macOS and Windows by reading interface tex
 
 第一次使用先运行 `HALCYON setup`，按它的提示处理权限。
 
+## 额度消耗面板（`/halcyon` / `--halcyon` / `usage`）
+
+当用户在对话框中输入 `/halcyon`、`--halcyon`（不带具体任务或询问额度/用量），或在执行完 `run` / `watch` 需要同步展示额度消耗时：
+
+1. 先运行 `HALCYON usage --json`（只读本地 `~/.halcyon/usage.json` 与配置状态，不会打印任何密钥）。
+2. 生成一个紧凑的交互式内联 HTML 面板文件 `halcyon-usage.html` 到当前对话的 artifact 目录（`UserFacing: true`、`RequestFeedback: false`，高度控制在 450px 以内，使用语义主题变量和 Tailwind CSS，不写硬编码色值或外链），展示：
+   - 当月付费层已用 / 月度预算（`$X.XXXX / $10.00`）、剩余额度、进度条与状态徽章（正常 / 已达上限）；
+   - 免费层启用状态、调用次数与 tokens（`$0`）；
+   - 按模型汇总的调用次数、tokens 与预估费用明细。
+3. 在回复中用 `<agent-embed src="file:///<artifact_path>/halcyon-usage.html"></agent-embed>` 直接把面板嵌在对话里。
+
+路由参数：`run` 和 `watch` 支持 `--tier auto|free|paid`（`auto` 为默认智能分流：日常 `run` 优先免费层、遇限流自动切付费层，`watch` 与 `--send-picture` 走付费层并计入月度预算上限）。
+
 ## 选哪种方式
 
 - setup 显示有“便宜模型”：用 `run`，一句话交代任务，由便宜模型连续操作，你不要逐步点击。

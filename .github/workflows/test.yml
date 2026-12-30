@@ -13,6 +13,7 @@ jobs:
       - run: python tests/test_rules.py
       - run: python tests/test_privacy.py
       - run: python tests/test_watch.py
+      - run: python tests/test_routing.py
       - run: python scripts/halcyon.py setup
       - run: python tests/smoke_windows.py
       - uses: actions/upload-artifact@v4
@@ -26,4 +27,5 @@ jobs:
       - run: python3 tests/test_rules.py
       - run: python3 tests/test_privacy.py
       - run: python3 tests/test_watch.py
+      - run: python3 tests/test_routing.py
       - run: swiftc -swift-version 5 -O scripts/mac/HalcyonMac.swift -o /tmp/halcyon-mac

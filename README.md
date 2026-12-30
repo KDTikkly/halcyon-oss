@@ -22,7 +22,7 @@ New-Item -ItemType Directory -Force "$HOME\.gemini\config\skills" | Out-Null; Co
 
 只给一个项目用时，放到项目里的 `.agents/skills/halcyon`。
 
-然后在 Antigravity 里输入 `/halcyon 要做的事`，或直接描述任务。
+然后在 Antigravity 里输入 `/halcyon 要做的事`，或直接描述任务。输入 `/halcyon` 或 `--halcyon` 可查看本月额度消耗面板（也可运行 `halcyon.py usage`）。
 
 ## 需要什么
 
@@ -38,11 +38,11 @@ New-Item -ItemType Directory -Force "$HOME\.gemini\config\skills" | Out-Null; Co
 ## 测试情况
 
 - macOS：在 macOS 26（Apple 芯片）上实际用过。
-- Windows：每次提交都在 GitHub 的 Windows Server 2025 上自动编译，并用记事本实测读界面、填写、打字、菜单、对话框和安全拦截。还没有在 Windows 10 / 11 的个人电脑上试过。
+- Windows：每次提交都在 GitHub 的 Windows Server 2025 上自动编译，并在 Windows 11 个人电脑上实测了 `setup`、自绘窗口 OCR/脱敏/点击、安全拦截，以及真实 Gemini API（`gemini-3.1-flash-lite`）的计算器 `run`（3 次调用、约 5.5k tokens）和 1 分钟视频 `watch`（2 次调用、约 8.7k tokens）。
 - 识别画面：macOS 上用一张真实计算器截图测过，10 个数字全部认对，用时约 0.5 秒；“±”“=”这类符号认不出，会当作没有名字的图标。截屏和点击这一段还没有在授予“屏幕录制”权限后实测；Windows 上每次提交都用一个自绘窗口实测识别、点击、图标和涂黑。
-- 看长视频：macOS 上用一段自制的 40 分钟视频测过，只出现 20 秒的物体和三次变化都找到了，时间大多差 3 秒以内，有时只给出一个十几秒的范围，每个问题用时约 20–35 秒（1280×720，画面简单）。真实的长视频还没有系统测过，内容越复杂，漏看的可能越大。Windows 上只用一段一分钟的测试视频和模拟模型测过读取、识别和涂黑。
-- Gemini 接口：按官方文档编写，还没有用真实密钥调用过。
-- Antigravity：技能格式按官方文档编写，还没有在 Antigravity 里装过。
+- 看长视频：macOS 上用一段自制的 40 分钟视频测过，只出现 20 秒的物体和三次变化都找到了，时间大多差 3 秒以内，有时只给出一个十几秒的范围，每个问题用时约 20–35 秒（1280×720，画面简单）。真实的长视频还没有系统测过，内容越复杂，漏看的可能越大。Windows 上已用 1 分钟测试视频通过真实 Gemini API 实测。
+- Gemini 接口：已在 Windows 上使用真实 `GEMINI_API_KEY` 实测 `gemini-3.1-flash-lite` 跑通 `run` 与 `watch`。
+- Antigravity：已安装到 Windows 个人技能目录并验证加载。
 
 ## 隐私和安全
 
@@ -61,7 +61,7 @@ New-Item -ItemType Directory -Force "$HOME\.gemini\config\skills" | Out-Null; Co
 - 密码框、验证码、支付信息。
 - 发送、删除、付款、提交、上线、推送这类步骤会先停下，等你同意。在管理后台页面，保存、确定和开关也会先问。
 
-便宜模型的配置见 `references/models.md`。
+便宜模型的配置、双 Key 智能分流与月度预算上限见 `references/models.md`。
 
 ## 许可证
 

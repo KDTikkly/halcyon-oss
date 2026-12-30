@@ -5,6 +5,39 @@
 ## Gemini（最简单）
 设置环境变量 `GEMINI_API_KEY`，重开 Antigravity 即可。默认先用 `gemini-3.1-flash-lite`，1.5 秒没有回应时同时问 `gemini-3.5-flash-lite`，谁先答用谁。
 
+## 双 Key 智能分流与月度预算上限（v0.2.0）
+可以在 `~/.halcyon/config.json`（Windows：`%USERPROFILE%\.halcyon\config.json`）里同时配置免费层 Key 与付费层 Key，并设置本地月度美元预算上限（建议不要把密钥直接写进文件，只写环境变量名 `key_env`）：
+
+```json
+{
+  "free": {
+    "key_env": "GEMINI_FREE_API_KEY",
+    "models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]
+  },
+  "paid": {
+    "key_env": "GEMINI_API_KEY",
+    "models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.5-flash"]
+  },
+  "monthly_budget_usd": 10.0,
+  "paid_modes": ["watch"],
+  "paid_for_pictures": true,
+  "hedge": false
+}
+```
+
+- **智能路由规则**：
+  - `run`（日常桌面操作）默认优先走 `free` 层；若未设置免费层 Key 或遇 `429` 限流/失败（冷却 60 秒），自动切到 `paid` 层。
+  - `paid_modes`（默认 `["watch"]`）与 `--send-picture`（当 `paid_for_pictures: true` 时）默认走 `paid` 层。
+  - `hedge: false` 关闭并发竞速，避免同时请求多个模型造成多余开销；且任何情况下都不会从免费层并发竞速到付费层。
+  - 运行 `run` / `watch` 时可用 `--tier auto|free|paid` 手动指定层级。
+- **本地月度预算上限**：
+  - 用量按月保存在 `~/.halcyon/usage.json`（只记 token 与预估美元，不存界面文字与密钥），跨月自动清零。
+  - 达到 `monthly_budget_usd` 后，付费层请求会在发出前直接拦截（退出码 `2`），若已配置免费层仍可用 `--tier free` 继续免费运行。
+  - 如需覆盖内置单价，可在 `config.json` 里加 `"prices": {"model-name": [input_usd_per_1m, output_usd_per_1m]}`。
+- **查看额度消耗**：
+  - 命令行：`halcyon.py usage`（或 `halcyon.py usage --json` 供 Antigravity 渲染对话内额度面板）。
+  - Antigravity 内输入 `/halcyon` 或 `--halcyon` 即可显示当月额度消耗面板。
+
 ## 其他服务
 新建 `~/.halcyon/config.json`（Windows：`%USERPROFILE%\.halcyon\config.json`）。模型从便宜到贵排列。
 

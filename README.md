@@ -49,3 +49,7 @@ New-Item -ItemType Directory -Force "$HOME\.gemini\config\skills" | Out-Null; Co
 - 发送、删除、付款、提交这类步骤会先停下，等你同意。
 
 便宜模型的配置见 `references/models.md`。
+
+## 许可证
+
+[MIT](LICENSE)

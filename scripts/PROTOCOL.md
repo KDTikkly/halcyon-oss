@@ -5,7 +5,7 @@ Every answer has `ok`. On failure: `{"ok":false,"out":"short English reason"}`. 
 
 | op | request | answer |
 |---|---|---|
-| trusted | | `trusted`: true when the process may control other apps |
+| trusted | | `trusted`: true when the process may control other apps; `sees`: true when it may capture windows |
 | resolve | name | `path` (opaque id for open), `title` (all known names joined: asked name, display name, file name, id), `name` (display name). Exact match, ignoring case and `.app`/`.exe`. Fails with `this app must never be automated` for WeChat and WeCom |
 | browser | | `path` of the default browser, as resolve gives it |
 | open | path, url? | starts or reuses the app without taking focus where possible, waits up to 8 s for a window: `name`, `pid`, `windows` (count). Later ops act on this app |
@@ -22,3 +22,18 @@ Every answer has `ok`. On failure: `{"ok":false,"out":"short English reason"}`. 
 
 Element lines: `Role "label" = "value" (disabled) (selected)`; static text is `Text "content"`. Roles: Window, Button, Link, CheckBox, RadioButton, TextField, TextArea, ComboBox, PopUpButton, MenuItem, MenuButton, Slider, Row, Tab, Image, Heading, Group. CheckBox value is `"0"` or `"1"`. Password values are shown as `(hidden)`. Values are cut to 300 characters, labels to 100, newlines become spaces. Containers without a name are skipped, and so is text that only repeats its button. Table and list rows that hold only text are one line: `Row "first cell" = "second | third"`. The front window and dialogs come first.
 Before acting on n, check that the element still has the same role and label; otherwise fail with `stale`.
+
+## Seeing (for windows that list too few elements)
+
+The picture stays in the helper's memory. It is never written to disk, and leaves the process only through `picture`.
+
+| op | request | answer |
+|---|---|---|
+| see | | captures the app's front window, also when it is covered, and recognizes it on this computer: `items`, `w`, `h`, `title`. A minimized, hidden or thumbnail-sized window (Stage Manager) is brought to the front first. Fails with `no screen recording permission`, `no text recognition on this computer` or `the window cannot be captured` |
+| picture | hide: [i..], tags: {"i": number} | `png`: the last capture as base64, longest side at most 1400 px. Items in `hide` are painted solid black, 3 px larger on every side. Every item named in `tags` (keys are strings) gets a thin frame and a small tag with its number |
+| tap | i, count=1, right=false, climb? | clicks the middle of item i of the last see with the real mouse, then puts the pointer back |
+
+`items`: `{"kind":"text","text":"Save","x":10,"y":20,"w":40,"h":14,"conf":0.98}`, in screen units from the window's top left corner, as integers. Read top to bottom, then left to right; one item per recognized line, split where the gap between words is wider than two line heights. At most 300. `conf` is 0 to 1, or -1 when the system gives none.
+`"kind":"icon"` (text is empty, conf -1): a picture-like spot without text, 12 to 72 units on each side, ratio at most 2.5, not overlapping a text item by more than a fifth. Found locally: grey picture, edges by gradient, closed by about 3 units, connected parts. A part that contains text or many parts is a container, not an icon. At most 60, the most compact first, then in reading order.
+
+`tap`, in this order: (1) wait until the user is idle and bring the app to the front, as `front` does; (2) fail with `stale` when the window moved or changed its size; (3) capture again and fail with `stale` when the mean grey difference inside the item is over 12 of 255; (4) fail with `something else covers it` when the topmost window at that point is not the captured one; (5) if an accessibility element with a name and an action is at that point, answer `ok:false, out:"inside", via:'Role "label"'` without clicking, unless climb; refuse a password field; (6) click.

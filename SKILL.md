@@ -67,6 +67,21 @@ description: Operates desktop apps on macOS and Windows by reading interface tex
 - `run --send-picture` 会把画面发给便宜模型。涂黑可能有遗漏，只有用户在对话里明确同意后才能加。
 - 提示 no Screen Recording permission 时，请用户自己到“系统设置 → 隐私与安全性 → 屏幕录制”里打开，不要代为修改。
 
+### play：操作游戏与画布应用（v0.3.0）
+
+`HALCYON play "目标任务" --app 应用名`
+
+- 针对**无反作弊**的桌面游戏、休闲/解谜/卡牌/策略/画布应用（以及桌面 `.lnk` 快捷方式启动器）。
+- 每轮截取带 `0..1000` 黄色坐标网格的窗口画面发给视觉模型，执行坐标点击（`click_xy`）、平滑拖拽（`drag`）、相对鼠标移动（`move_rel`）、硬件扫描码长按按键（`hold`）与短按（`key`）。
+- 默认走付费层并计入本地月度预算；可加 `--tier free` 走免费层测试。参数：`--turns 30`、`--size 960`、`--interval 0.15`、`--no-grid`。
+- **安全边界**：一旦检测到游戏目录包含反作弊组件（EasyAntiCheat、BattlEye、HoYoKProtect/mhyprot、ACE、Vanguard 等），助手会直接拒绝发送任何输入（退出码 `2`），保护账号安全。不点击商城、充值、登录或支付按钮。
+
+### update：检查与更新技能
+
+- `HALCYON update --check`：检查 `KDTikkly/halcyon-oss` GitHub Release 是否有新版本。
+- `HALCYON update`：拉取最新版本并原地更新技能文件，保留本地 `config.json` 与 `usage.json`。
+- 日常运行每 24 小时检查一次新版本；在 `config.json` 设置 `"auto_update": true` 可自动更新，或当新发布在说明里标记 `min_version: x.y.z` 时会要求先更新再继续。
+
 ### watch：看长视频
 
 `HALCYON watch "想知道什么" 视频文件`

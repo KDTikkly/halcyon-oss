@@ -57,7 +57,8 @@ New-Item -ItemType Directory -Force "$HOME\.gemini\config\skills" | Out-Null; Co
 
 - 微信和企业微信（会封号），没有放行参数。
 - 听视频里的声音；没有字幕时只看画面。
-- 需要看懂图形才能操作的任务，例如游戏、图表和拖动。不提供界面元素的窗口只能按识别出的文字和图标操作。
+- **游戏模式（v0.3.0，`play`）**：支持无反作弊的桌面休闲/解谜/卡牌/策略/画布游戏（带 `0..1000` 网格抓屏、坐标点击、平滑拖拽、相对鼠标移动、硬件扫描码长按按键与桌面 `.lnk` 启动）。带反作弊的游戏（EasyAntiCheat、BattlEye、HoYoKProtect、ACE、Vanguard 等）会被直接拦截不发任何输入；毫秒级竞技对抗（FPS/MOBA）仍受视觉模型往返延迟限制。
+- **自动更新与版本要求（v0.3.0，`update`）**：可通过 `halcyon.py update` 从 GitHub Releases 原地更新技能（保留本地 `config.json` 与 `usage.json`），支持 `"auto_update": true` 自动拉取与 `min_version` 最低版本提醒/拦截。
 - 密码框、验证码、支付信息。
 - 发送、删除、付款、提交、上线、推送这类步骤会先停下，等你同意。在管理后台页面，保存、确定和开关也会先问。
 

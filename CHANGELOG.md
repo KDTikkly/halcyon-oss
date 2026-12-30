@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.3.0 (2026-12-30)
+
+### Added
+- **游戏模式（`play`）**：
+  - Windows 助手 [HalcyonWin.cs](scripts/win/HalcyonWin.cs) 新增快速抓屏 `frame`（前景优先 `CopyFromScreen` 并叠加 `0..1000` 坐标网格）、`click_xy`、`drag`（平滑插值拖拽）、`move`、`move_rel`（相对鼠标移动）、`hold`（硬件扫描码 `KEYEVENTF_SCANCODE` 持续按键，异常自动释放）及可选 `key.scan`。
+  - 支持扫描用户与公共桌面 `.lnk` 快捷方式以启动未写入 `App Paths` 的启动器与游戏。
+  - `scripts/halcyon.py` 新增 `Player` 循环、`GAME_SYSTEM`/`GAME_TOOL` 与 `play` 子命令，默认纳入 `paid_modes`（支持 `--tier free` 免费测试）；严格保留反作弊 `Fair()` 拦截与聊天/设置/只读保护。
+- **检查更新与可选强制/自动更新（`update`）**：
+  - 新增 `halcyon.py update [--check] [--force]`，从 `KDTikkly/halcyon-oss` GitHub Releases 拉取更新包原地升级技能文件（保留本地 `config.json` 与 `usage.json`）。
+  - 支持每 24 小时后台版本检测、`"auto_update": true` 自动更新及 Release 说明中的 `min_version` 最低版本要求。
+- **测试与 CI**：新增 `tests/test_game.py`（加入 Windows / macOS 双端 CI）与 Windows 画布小游戏 `tests/GameApp.cs`。
+
 ## v0.2.0 (2026-12-30)
 
 ### Added

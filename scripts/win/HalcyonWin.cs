@@ -352,6 +352,17 @@ static class Halcyon {
       using (RegistryKey k = root.OpenSubKey(key)) return k == null ? null : k.GetValue(value) as string;
     } catch (Exception) { return null; }
   }
+  static string ResolveLnk(string lnkPath) {
+    try {
+      Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+      if (shellType == null) return "";
+      object shell = Activator.CreateInstance(shellType);
+      object sc = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
+      if (sc == null) return "";
+      object target = sc.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, sc, null);
+      return target as string ?? "";
+    } catch (Exception) { return ""; }
+  }
   static J Resolve(string asked) {
     string q = (asked ?? "").Trim(), want = Bare(q);
     if (want.Length == 0) throw new Oops("no app named " + q);
@@ -389,6 +400,20 @@ static class Halcyon {
         if (place == null) continue;
         string p = Environment.ExpandEnvironmentVariables(place.Trim().Trim('"'));
         if (p.ToLowerInvariant().EndsWith(".exe") && File.Exists(p)) return ExeAnswer(q, p);
+      }
+    }
+    // Check Desktop shortcuts (.lnk) for launchers and games not registered in App Paths.
+    string[] desktops = { Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory) };
+    foreach (string dir in desktops) {
+      if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+      string[] lnks;
+      try { lnks = Directory.GetFiles(dir, "*.lnk"); } catch (Exception) { continue; }
+      foreach (string lnk in lnks) {
+        if (Bare(Path.GetFileNameWithoutExtension(lnk)) != want) continue;
+        string lnkTarget = ResolveLnk(lnk);
+        if (string.IsNullOrEmpty(lnkTarget) || !lnkTarget.ToLowerInvariant().EndsWith(".exe") || !File.Exists(lnkTarget)) continue;
+        if (BannedName(Path.GetFileNameWithoutExtension(lnk)) || BannedExe(lnkTarget)) throw new Oops(NeverMsg);
+        return ExeAnswer(q, Path.GetFullPath(lnkTarget));
       }
     }
     throw new Oops("no app named " + q);
@@ -768,6 +793,18 @@ static class Halcyon {
     bool extended = (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5B;
     return Key(vk, (int)Win32.MapVirtualKey((uint)vk, 0), (extended ? 1u : 0u) | (up ? 2u : 0u));
   }
+  static Win32.INPUT ScanKey(int vk, bool up) {
+    int scan = (int)Win32.MapVirtualKey((uint)vk, 0);
+    if (scan == 0) return VKey(vk, up);
+    bool extended = (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5B;
+    return Key(0, scan, 0x0008u | (extended ? 1u : 0u) | (up ? 2u : 0u));
+  }
+  static Win32.INPUT MakeKey(int vk, bool up, bool scan) { return scan ? ScanKey(vk, up) : VKey(vk, up); }
+  static Win32.INPUT MouseMoveRel(int dx, int dy) {
+    Win32.INPUT i = new Win32.INPUT(); i.type = 0;
+    i.u.mi.dx = dx; i.u.mi.dy = dy; i.u.mi.dwFlags = 0x0001u;
+    return i;
+  }
   static void Tap(int vk) { List<Win32.INPUT> l = new List<Win32.INPUT>(); l.Add(VKey(vk, false)); l.Add(VKey(vk, true)); Send(l); }
 
   static void WaitIdle() {
@@ -870,6 +907,125 @@ static class Halcyon {
     if (owner != own && !app.Pids.Contains(owner)) throw new Oops("something else covers it");
     if (Banned(ProcOf(owner))) throw new Oops(NeverMsg);
     MouseClick((int)p.X, (int)p.Y, count, right);
+  }
+  static void MouseFlags(string button, out uint down, out uint up) {
+    string b = (button ?? "left").Trim().ToLowerInvariant();
+    if (b == "middle" || b == "mid") { down = 0x0020u; up = 0x0040u; return; }
+    bool right = b == "right";
+    bool swapped = Win32.GetSystemMetrics(23) != 0;
+    down = right != swapped ? 0x0008u : 0x0002u;
+    up = right != swapped ? 0x0010u : 0x0004u;
+  }
+  static Win32.POINT ResolveWindowPoint(double x, double y, bool norm, out IntPtr winH, out Win32.RECT box) {
+    List<Win> ws = Guard();
+    Win front = FrontWindow(ws);
+    winH = front.H;
+    box = Visible(winH);
+    int w = box.Right - box.Left, ht = box.Bottom - box.Top;
+    if (w <= 1 || ht <= 1) throw new Oops(NoCaptureMsg);
+    int lx = norm ? (int)Math.Round(Math.Max(0.0, Math.Min(1000.0, x)) / 1000.0 * Math.Max(0, w - 1)) : Range((int)Math.Round(x), 0, w - 1);
+    int ly = norm ? (int)Math.Round(Math.Max(0.0, Math.Min(1000.0, y)) / 1000.0 * Math.Max(0, ht - 1)) : Range((int)Math.Round(y), 0, ht - 1);
+    Win32.POINT at = new Win32.POINT();
+    at.X = box.Left + lx;
+    at.Y = box.Top + ly;
+    IntPtr top = Win32.WindowFromPoint(at);
+    if (top != IntPtr.Zero) top = Win32.GetAncestor(top, 2); // GA_ROOT
+    if (top == IntPtr.Zero || top != winH) throw new Oops("something else covers it");
+    Proc owner = ProcOf(RealPid(top, ClassOf(top)));
+    if (!app.Pids.Contains(owner.Pid) && !(owner.Path.Length > 0 && app.Exes.Contains(owner.Path))) throw new Oops("something else covers it");
+    if (Banned(owner)) throw new Oops(NeverMsg);
+    return at;
+  }
+  static void ClickXY(double x, double y, bool norm, int count, string button, int holdMs, bool restore) {
+    Guard();
+    WaitIdle();
+    ToFront();
+    IntPtr winH; Win32.RECT box;
+    Win32.POINT at = ResolveWindowPoint(x, y, norm, out winH, out box);
+    uint down, up;
+    MouseFlags(button, out down, out up);
+    int n = Range(count, 1, 2);
+    int hold = Range(holdMs, 10, 2000);
+    Win32.POINT was = new Win32.POINT(); bool have = restore && Win32.GetCursorPos(out was);
+    try {
+      Win32.SetCursorPos(at.X, at.Y);
+      Pause(20);
+      for (int i = 0; i < n; i++) {
+        List<Win32.INPUT> d = new List<Win32.INPUT>(); d.Add(Mouse(down));
+        Send(d);
+        try { Pause(hold); }
+        finally {
+          List<Win32.INPUT> u = new List<Win32.INPUT>(); u.Add(Mouse(up));
+          try { SendAny(u); } catch (Oops) { }
+        }
+        if (i + 1 < n) Pause(35);
+      }
+      Pause(25);
+    } finally {
+      if (have) Win32.SetCursorPos(was.X, was.Y);
+    }
+  }
+  static void DragXY(double x1, double y1, double x2, double y2, bool norm, string button, int ms, int steps) {
+    Guard();
+    WaitIdle();
+    ToFront();
+    IntPtr h1, h2; Win32.RECT b1, b2;
+    Win32.POINT p1 = ResolveWindowPoint(x1, y1, norm, out h1, out b1);
+    Win32.POINT p2 = ResolveWindowPoint(x2, y2, norm, out h2, out b2);
+    if (h1 != h2) throw new Oops("stale");
+    uint down, up;
+    MouseFlags(button, out down, out up);
+    int dur = Range(ms, 40, 5000);
+    int n = Range(steps, 4, 60);
+    int stepDelay = Math.Max(5, dur / n);
+    Win32.SetCursorPos(p1.X, p1.Y);
+    Pause(30);
+    List<Win32.INPUT> d = new List<Win32.INPUT>(); d.Add(Mouse(down));
+    Send(d);
+    try {
+      Pause(30);
+      for (int i = 1; i <= n; i++) {
+        if (!InFront()) break;
+        int cx = p1.X + (int)Math.Round((double)(p2.X - p1.X) * i / n);
+        int cy = p1.Y + (int)Math.Round((double)(p2.Y - p1.Y) * i / n);
+        Win32.SetCursorPos(cx, cy);
+        Pause(stepDelay);
+      }
+      Pause(30);
+    } finally {
+      List<Win32.INPUT> u = new List<Win32.INPUT>(); u.Add(Mouse(up));
+      try { SendAny(u); } catch (Oops) { }
+    }
+  }
+  static void MoveXY(double x, double y, bool norm) {
+    Guard();
+    Fair();
+    WaitIdle();
+    ToFront();
+    IntPtr winH; Win32.RECT box;
+    Win32.POINT at = ResolveWindowPoint(x, y, norm, out winH, out box);
+    Win32.SetCursorPos(at.X, at.Y);
+    Pause(15);
+  }
+  static void MoveRel(int dx, int dy, int steps, int ms) {
+    Guard();
+    WaitIdle();
+    ToFront();
+    int tx = Range(dx, -5000, 5000);
+    int ty = Range(dy, -5000, 5000);
+    int n = Range(steps, 1, 60);
+    int dur = Range(ms, 0, 3000);
+    int stepDelay = n > 0 ? dur / n : 0;
+    int sx = 0, sy = 0;
+    for (int i = 1; i <= n; i++) {
+      if (!InFront()) break;
+      int nx = (int)Math.Round((double)tx * i / n);
+      int ny = (int)Math.Round((double)ty * i / n);
+      List<Win32.INPUT> l = new List<Win32.INPUT>(); l.Add(MouseMoveRel(nx - sx, ny - sy));
+      Send(l);
+      sx = nx; sy = ny;
+      if (stepDelay > 0) Pause(stepDelay);
+    }
   }
   /// A real click at a point on screen; the pointer goes back afterwards.
   static void MouseClick(int x, int y, int count, bool right) {
@@ -1003,42 +1159,87 @@ static class Halcyon {
       }
     }
   }
-  static void Keys(string text) {
-    Guard();
-    string s = (text ?? "").Trim().ToLowerInvariant(), name;
-    if (s == "+" || s.EndsWith("++")) { name = "+"; s = s.Substring(0, s.Length - 1).TrimEnd('+'); }
-    else { int cut = s.LastIndexOf('+'); name = s.Substring(cut + 1).Trim(); s = cut < 0 ? "" : s.Substring(0, cut); }
-    List<int> mods = new List<int>();
-    foreach (string part in s.Split(new char[] { '+' }, StringSplitOptions.RemoveEmptyEntries)) {
-      string m = part.Trim();
-      int vk = m == "cmd" || m == "command" || m == "ctrl" || m == "control" ? 0x11 : m == "alt" || m == "option" || m == "opt" ? 0x12 : m == "shift" ? 0x10 : m == "win" ? 0x5B : 0;
-      if (vk == 0) throw new Oops("unknown key " + text);
-      if (!mods.Contains(vk)) mods.Add(vk);
-    }
+  static int ModVk(string m) {
+    return m == "cmd" || m == "command" || m == "ctrl" || m == "control" ? 0x11 : m == "alt" || m == "option" || m == "opt" ? 0x12 : m == "shift" ? 0x10 : m == "win" ? 0x5B : 0;
+  }
+  static int ParseKeyName(string name, List<int> mods) {
     string[] names = { "enter", "return", "esc", "escape", "tab", "space", "backspace", "delete", "del", "forwarddelete", "insert", "home", "end", "pageup", "pgup", "pagedown", "pgdn", "left", "up", "right", "down", "arrowleft", "arrowup", "arrowright", "arrowdown" };
     int[] codes = { 0x0D, 0x0D, 0x1B, 0x1B, 0x09, 0x20, 0x08, 0x2E, 0x2E, 0x2E, 0x2D, 0x24, 0x23, 0x21, 0x21, 0x22, 0x22, 0x25, 0x26, 0x27, 0x28, 0x25, 0x26, 0x27, 0x28 };
     int at = Array.IndexOf(names, name), key = at >= 0 ? codes[at] : 0, fn;
-    bool printable = name == "space" || name.Length == 1;
     if (key == 0 && name.Length > 1 && name[0] == 'f' && int.TryParse(name.Substring(1), out fn) && fn >= 1 && fn <= 24) key = 0x6F + fn;
     if (key == 0 && name.Length == 1) {
       char c = name[0];
       if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) key = char.ToUpperInvariant(c);
       else {
         short scan = Win32.VkKeyScan(c);
-        if (scan != -1) { key = scan & 0xFF; if ((scan & 0x100) != 0 && !mods.Contains(0x10)) mods.Add(0x10); }
+        if (scan != -1) { key = scan & 0xFF; if (mods != null && (scan & 0x100) != 0 && !mods.Contains(0x10)) mods.Add(0x10); }
       }
     }
+    return key;
+  }
+  static void Keys(string text, bool scan) {
+    Guard();
+    string s = (text ?? "").Trim().ToLowerInvariant(), name;
+    if (s == "+" || s.EndsWith("++")) { name = "+"; s = s.Substring(0, s.Length - 1).TrimEnd('+'); }
+    else { int cut = s.LastIndexOf('+'); name = s.Substring(cut + 1).Trim(); s = cut < 0 ? "" : s.Substring(0, cut); }
+    List<int> mods = new List<int>();
+    foreach (string part in s.Split(new char[] { '+' }, StringSplitOptions.RemoveEmptyEntries)) {
+      int vk = ModVk(part.Trim());
+      if (vk == 0) throw new Oops("unknown key " + text);
+      if (!mods.Contains(vk)) mods.Add(vk);
+    }
+    bool printable = name == "space" || name.Length == 1;
+    int key = ParseKeyName(name, mods);
     if (key == 0) throw new Oops("unknown key " + text);
     ToFront();
     bool command = mods.Contains(0x11) || mods.Contains(0x12) || mods.Contains(0x5B);
     if (((printable && !command) || (mods.Contains(0x11) && name == "v")) && PasswordFocused()) throw new Oops(SecretMsg);
     try {
-      foreach (int m in mods) { List<Win32.INPUT> l = new List<Win32.INPUT>(); l.Add(VKey(m, false)); Send(l); }
-      Tap(key);
+      foreach (int m in mods) { List<Win32.INPUT> l = new List<Win32.INPUT>(); l.Add(MakeKey(m, false, scan)); Send(l); }
+      List<Win32.INPUT> tap = new List<Win32.INPUT>();
+      tap.Add(MakeKey(key, false, scan));
+      if (scan) { Send(tap); Pause(35); List<Win32.INPUT> rel = new List<Win32.INPUT>(); rel.Add(MakeKey(key, true, true)); SendAny(rel); }
+      else { tap.Add(MakeKey(key, true, false)); Send(tap); }
       Pause(50);
     } finally {
       for (int i = mods.Count - 1; i >= 0; i--) {
-        try { List<Win32.INPUT> l = new List<Win32.INPUT>(); l.Add(VKey(mods[i], true)); Send(l); } catch (Oops) { }
+        try { List<Win32.INPUT> l = new List<Win32.INPUT>(); l.Add(MakeKey(mods[i], true, scan)); SendAny(l); } catch (Oops) { }
+      }
+    }
+  }
+  static void HoldKeys(string text, int ms, bool scan) {
+    Guard();
+    string s = (text ?? "").Trim().ToLowerInvariant();
+    if (s.Length == 0) throw new Oops("no key given");
+    List<int> vks = new List<int>();
+    foreach (string raw in s.Split(new char[] { '+' }, StringSplitOptions.RemoveEmptyEntries)) {
+      string part = raw.Trim();
+      int vk = ModVk(part);
+      if (vk == 0) vk = ParseKeyName(part, vks);
+      if (vk == 0) throw new Oops("unknown key " + text);
+      if (!vks.Contains(vk)) vks.Add(vk);
+    }
+    if (vks.Count == 0) throw new Oops("unknown key " + text);
+    int hold = Range(ms, 20, 5000);
+    WaitIdle();
+    ToFront();
+    if (PasswordFocused()) throw new Oops(SecretMsg);
+    List<int> pressed = new List<int>();
+    try {
+      foreach (int vk in vks) {
+        List<Win32.INPUT> l = new List<Win32.INPUT>(); l.Add(MakeKey(vk, false, scan));
+        Send(l);
+        pressed.Add(vk);
+      }
+      Stopwatch clock = Stopwatch.StartNew();
+      while (clock.ElapsedMilliseconds < hold) {
+        if (!InFront()) break;
+        long left = hold - clock.ElapsedMilliseconds;
+        Pause((int)Math.Min(40L, Math.Max(1L, left)));
+      }
+    } finally {
+      for (int i = pressed.Count - 1; i >= 0; i--) {
+        try { List<Win32.INPUT> l = new List<Win32.INPUT>(); l.Add(MakeKey(pressed[i], true, scan)); SendAny(l); } catch (Oops) { }
       }
     }
   }
@@ -1476,6 +1677,77 @@ static class Halcyon {
     r["change"] = Math.Round(change, 2); r["items"] = items; r["w"] = s.W; r["h"] = s.Ht; r["title"] = Clean(front.Title, 100);
     return r;
   }
+  static Shot CaptureFast(IntPtr h) {
+    if (Win32.GetForegroundWindow() == h && !Win32.IsIconic(h) && !Win32.IsHungAppWindow(h)) {
+      Win32.RECT box = Visible(h);
+      int w = box.Right - box.Left, ht = box.Bottom - box.Top;
+      if (w > 1 && ht > 1) {
+        try {
+          using (Draw.Bitmap b = new Draw.Bitmap(w, ht, Draw.Imaging.PixelFormat.Format32bppArgb)) {
+            using (Draw.Graphics g = Draw.Graphics.FromImage(b)) g.CopyFromScreen(box.Left, box.Top, 0, 0, new Draw.Size(w, ht));
+            Shot s = new Shot(); s.H = h; s.Box = box; s.W = w; s.Ht = ht; s.Pix = Pixels(b, 0, 0, w, ht);
+            if (!Flat(s.Pix)) return s;
+          }
+        } catch (System.ComponentModel.Win32Exception) { }
+      }
+    }
+    return Capture(h);
+  }
+  static int[] lastFrame;
+  static J Frame(int most, int quality, bool grid, bool fast) {
+    List<Win> ws = Guard();
+    Win front;
+    try { front = FrontWindow(ws); } catch (Oops) { ToFront(); front = FrontWindow(Guard()); }
+    if (fast && !InFront()) { try { ToFront(); } catch (Oops) { } }
+    Shot s = fast ? CaptureFast(front.H) : Capture(front.H);
+    int[] thumb = Thumb(s);
+    double change = lastFrame == null ? 255.0 : Differ(lastFrame, thumb);
+    lastFrame = thumb;
+    int maxSide = Range(most, 160, 1400);
+    int q = Range(quality, 40, 95);
+    double k = Math.Min(1.0, (double)maxSide / Math.Max(s.W, s.Ht));
+    int w = Math.Max(1, (int)Math.Round(s.W * k));
+    int h = Math.Max(1, (int)Math.Round(s.Ht * k));
+    string jpg;
+    using (Draw.Bitmap full = ToBitmap(s.Pix, s.W, s.Ht))
+    using (Draw.Bitmap small = Resize(full, w, h)) {
+      if (grid) {
+        using (Draw.Graphics g = Draw.Graphics.FromImage(small))
+        using (Draw.Pen pen = new Draw.Pen(Draw.Color.FromArgb(115, 255, 255, 255), 1))
+        using (Draw.SolidBrush bg = new Draw.SolidBrush(Draw.Color.FromArgb(165, 0, 0, 0)))
+        using (Draw.Font font = new Draw.Font("Arial", 10, Draw.FontStyle.Bold, Draw.GraphicsUnit.Pixel)) {
+          g.TextRenderingHint = Draw.Text.TextRenderingHint.SingleBitPerPixelGridFit;
+          for (int i = 1; i < 10; i++) {
+            int gx = (int)Math.Round(w * i / 10.0);
+            int gy = (int)Math.Round(h * i / 10.0);
+            g.DrawLine(pen, gx, 0, gx, h);
+            g.DrawLine(pen, 0, gy, w, gy);
+          }
+          for (int i = 1; i < 10; i++) {
+            string label = (i * 100).ToString(CultureInfo.InvariantCulture);
+            Draw.SizeF sz = g.MeasureString(label, font);
+            int tw = (int)Math.Ceiling(sz.Width) + 2, th = (int)Math.Ceiling(sz.Height);
+            int lx = Range((int)Math.Round(w * i / 10.0) - tw / 2, 0, Math.Max(0, w - tw));
+            g.FillRectangle(bg, lx, 2, tw, th);
+            g.DrawString(label, font, Draw.Brushes.Yellow, lx + 1, 2);
+            int ly = Range((int)Math.Round(h * i / 10.0) - th / 2, 0, Math.Max(0, h - th));
+            g.FillRectangle(bg, 2, ly, tw, th);
+            g.DrawString(label, font, Draw.Brushes.Yellow, 3, ly);
+          }
+        }
+      }
+      using (MemoryStream ms = new MemoryStream()) {
+        using (Draw.Imaging.EncoderParameters how = new Draw.Imaging.EncoderParameters(1)) {
+          how.Param[0] = new Draw.Imaging.EncoderParameter(Draw.Imaging.Encoder.Quality, (long)q);
+          small.Save(ms, Array.Find(Draw.Imaging.ImageCodecInfo.GetImageEncoders(), delegate(Draw.Imaging.ImageCodecInfo c) { return c.MimeType == "image/jpeg"; }), how);
+        }
+        jpg = Convert.ToBase64String(ms.ToArray());
+      }
+    }
+    J r = new J();
+    r["jpg"] = jpg; r["w"] = s.W; r["h"] = s.Ht; r["change"] = Math.Round(change, 2); r["title"] = Clean(front.Title, 100);
+    return r;
+  }
   static int[] lastSmall;
   /// How much the picture differs at each of these seconds from the one before. Small pictures only, so it is quick.
   static List<double> Scan(string path, object at) {
@@ -1630,7 +1902,13 @@ static class Halcyon {
       case "insert": r["done"] = Insert(NodeAt(Get(q, "n")), text); break;
       case "front": ToFront(); break;
       case "type": TypeText(text); r["out"] = "typed"; break;
-      case "key": Keys(text); r["out"] = "pressed"; break;
+      case "key": Keys(text, Get(q, "scan") is bool && (bool)Get(q, "scan")); r["out"] = "pressed"; break;
+      case "hold": HoldKeys(text, Int(q, "ms", 300), !(Get(q, "scan") is bool) || (bool)Get(q, "scan")); r["out"] = "held"; break;
+      case "click_xy": ClickXY(Number(q, "x"), Number(q, "y"), !(Get(q, "norm") is bool) || (bool)Get(q, "norm"), Int(q, "count", 1), Get(q, "button") as string ?? "left", Int(q, "hold_ms", 30), Get(q, "restore") is bool && (bool)Get(q, "restore")); r["out"] = "clicked"; break;
+      case "drag": DragXY(Number(q, "x"), Number(q, "y"), Number(q, "x2"), Number(q, "y2"), !(Get(q, "norm") is bool) || (bool)Get(q, "norm"), Get(q, "button") as string ?? "left", Int(q, "ms", 250), Int(q, "steps", 16)); r["out"] = "dragged"; break;
+      case "move": MoveXY(Number(q, "x"), Number(q, "y"), !(Get(q, "norm") is bool) || (bool)Get(q, "norm")); r["out"] = "moved"; break;
+      case "move_rel": MoveRel(Int(q, "dx", 0), Int(q, "dy", 0), Int(q, "steps", 8), Int(q, "ms", 80)); r["out"] = "moved"; break;
+      case "frame": Merge(r, Frame(Int(q, "max", 960), Int(q, "quality", 75), !(Get(q, "grid") is bool) || (bool)Get(q, "grid"), !(Get(q, "fast") is bool) || (bool)Get(q, "fast"))); break;
       case "menu": {
         List<string> path = new List<string>();
         System.Collections.IEnumerable list = Get(q, "path") as System.Collections.IEnumerable;

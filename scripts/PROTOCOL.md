@@ -49,3 +49,17 @@ No real input goes to an app with an anti-cheat in its folder: `this game has an
 | video | file | `duration` in seconds. Fails with `no such file` or `this computer cannot open this video` |
 | scan | file, at: [seconds..] | `changes`: for each second, how much the picture differs from the one before (0 to 255). Small pictures, no text recognition |
 | still | file, at, keep=0 | the picture at that second: `change`, `same`. When `change` is below `keep` only `same: true`; else it becomes the last capture, and `items` (text only), `w`, `h` are given |
+
+## Game Mode (v0.3.0)
+
+All game inputs still enforce `Fair()` (anti-cheat check) and `Guard()`, and always release held keys/buttons inside `finally`.
+
+| op | request | answer |
+|---|---|---|
+| frame | max=960, quality=75, grid=true, fast=true | `jpg` (base64 JPEG), `w`, `h`, `change` (0..255 vs previous frame), `title`. When `grid` is true, draws a `0..1000` coordinate grid with yellow 100..900 edge labels. `fast` uses `CopyFromScreen` when the target window is foreground (works on DirectX/OpenGL/Vulkan). |
+| click_xy | x, y, norm=true, count=1, button="left", hold_ms=30, restore=false | clicks normalized `(0..1000)` or window-pixel coordinates; refuses if covered by another window |
+| drag | x, y, x2, y2, norm=true, button="left", ms=250, steps=16 | smooth interpolated drag within the same front window |
+| move | x, y, norm=true | moves cursor to target position inside the front window |
+| move_rel | dx, dy, steps=8, ms=80 | sends relative `MOUSEEVENTF_MOVE` deltas (camera/aim control) |
+| hold | text, ms=300, scan=true | holds one or more `+`-joined keys (e.g. `"d"`, `"shift+w"`) using hardware ScanCodes (`KEYEVENTF_SCANCODE`), releasing cleanly in `finally` |
+| key | text, scan=false | existing `key` op now accepts optional `scan: true` for games that ignore virtual keys |

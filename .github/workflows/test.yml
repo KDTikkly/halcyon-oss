@@ -1,0 +1,22 @@
+name: test
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python tests/test_rules.py
+      - run: python scripts/halcyon.py setup
+      - run: python tests/smoke_windows.py
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/test_rules.py
+      - run: swiftc -swift-version 5 -O scripts/mac/HalcyonMac.swift -o /tmp/halcyon-mac

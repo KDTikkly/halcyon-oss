@@ -3,6 +3,8 @@ import json, os, re, subprocess, sys, tempfile, time
 
 CLI = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "halcyon.py")]
 failed = []
+sys.stdout.reconfigure(encoding="utf-8")
+if not os.environ.get("CI"): sys.exit("This test overwrites and closes Notepad. It runs only on a CI machine.")
 
 
 def run(*args, steps=None):

@@ -58,6 +58,8 @@ static class Win32 {
   [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint from, uint to, bool attach);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool PeekMessage(out MSG msg, IntPtr hwnd, uint min, uint max, uint remove);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, IntPtr w, string l, uint flags, uint ms, out IntPtr result);
+  [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW")] public static extern IntPtr SendMessageTimeoutInt(IntPtr hwnd, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
   [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
   [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint count, INPUT[] inputs, int size);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
@@ -554,6 +556,7 @@ static class Halcyon {
     }
     i.Value = i.Secret ? "(hidden)" : Clean(value, 300);
     i.Selected = i.Role != "RadioButton" && Is(e, AutomationElement.IsSelectionItemPatternAvailableProperty) && Is(e, SelectionItemPattern.IsSelectedProperty);
+    if (t == ControlType.TitleBar) return i; // repeats the window title
     i.Label = Clean(Str(e, AutomationElement.NameProperty), 100);
     if (i.Label.Length == 0) i.Label = Clean(Str(e, AutomationElement.HelpTextProperty), 100);
     int number;
@@ -858,6 +861,23 @@ static class Halcyon {
   }
   static bool SameText(string a, string b) { return (a ?? "").Replace("\r\n", "\n").Replace('\r', '\n') == (b ?? "").Replace("\r\n", "\n").Replace('\r', '\n'); }
   static string Current(ValuePattern v) { try { return v.Current.Value ?? ""; } catch (Exception) { return ""; } }
+  /// Classic edit boxes have no ValuePattern, but they take text by window message, in the background and with undo.
+  static IntPtr ClassicEdit(AutomationElement e) {
+    object h = Prop(e, AutomationElement.NativeWindowHandleProperty);
+    if (!(h is int) || (int)h == 0) return IntPtr.Zero;
+    IntPtr w = new IntPtr((int)h); string cls = ClassOf(w).ToLowerInvariant(); int style = Win32.GetWindowLong(w, -16);
+    if (cls != "edit" && !cls.StartsWith("richedit")) return IntPtr.Zero;
+    if ((style & 0x20) != 0) throw new Oops(PasswordMsg);
+    return (style & 0x800) != 0 ? IntPtr.Zero : w; // read-only
+  }
+  static string EditText(AutomationElement e) {
+    try { return ((TextPattern)e.GetCurrentPattern(TextPattern.Pattern)).DocumentRange.GetText(-1) ?? ""; } catch (Exception) { return null; }
+  }
+  static bool Replace(IntPtr edit, string text, bool all) {
+    IntPtr r;
+    if (all && Win32.SendMessageTimeoutInt(edit, 0x00B1, IntPtr.Zero, new IntPtr(-1), 2, 2000, out r) == IntPtr.Zero) return false; // EM_SETSEL
+    return Win32.SendMessageTimeout(edit, 0x00C2, new IntPtr(1), text.Replace("\r\n", "\n").Replace("\n", "\r\n"), 2, 2000, out r) != IntPtr.Zero; // EM_REPLACESEL
+  }
   static void Set(Node n, string text) {
     if (Is(n.E, AutomationElement.IsPasswordProperty)) throw new Oops(PasswordMsg);
     const string cannot = "its value cannot be set; press it, then use type";
@@ -868,6 +888,12 @@ static class Halcyon {
       for (int i = 0; i < 10; i++) { if (SameText(Current(v), text)) return; Pause(30); }
       throw new Oops("the value did not change; press it, then use type");
     }
+    IntPtr edit = ClassicEdit(n.E);
+    if (edit != IntPtr.Zero) {
+      if (Replace(edit, text, true))
+        for (int i = 0; i < 10; i++) { string now = EditText(n.E); if (now != null && SameText(now.TrimEnd('\r', '\n'), text.TrimEnd('\r', '\n'))) return; Pause(30); }
+      throw new Oops("the value did not change; press it, then use type");
+    }
     RangeValuePattern range = Pattern<RangeValuePattern>(n.E, RangeValuePattern.Pattern);
     double want;
     if (range == null || range.Current.IsReadOnly || !double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out want)) throw new Oops(cannot);
@@ -876,10 +902,18 @@ static class Halcyon {
     Pause(30);
     if (Math.Abs(range.Current.Value - want) > Math.Max(0.001, range.Current.SmallChange)) throw new Oops("the value did not change; press it, then use type");
   }
-  /// ValuePattern cannot insert at the cursor, so only an empty field is filled. False means nothing was changed.
+  /// Classic edit boxes insert at the cursor. ValuePattern cannot, so there only an empty field is filled. False means nothing was changed.
   static bool Insert(Node n, string text) {
     if (Is(n.E, AutomationElement.IsPasswordProperty)) throw new Oops(PasswordMsg);
     if (n.Role != "TextField" && n.Role != "TextArea" && n.Role != "ComboBox") return false;
+    IntPtr edit = ClassicEdit(n.E);
+    if (edit != IntPtr.Zero) {
+      string old = EditText(n.E);
+      if (old != null && Replace(edit, text, false))
+        for (int i = 0; i < 10; i++) { string now = EditText(n.E); if (now != null && now != old) return true; Pause(30); }
+      if (EditText(n.E) == old) return false;
+      throw new Oops("only part of the text arrived; look at the field");
+    }
     ValuePattern v = Pattern<ValuePattern>(n.E, ValuePattern.Pattern);
     if (v == null || v.Current.IsReadOnly || Current(v).Length > 0) return false;
     try { Do(delegate() { v.SetValue(text); }); } catch (Oops) { if (Current(v).Length == 0) return false; throw; }
@@ -977,8 +1011,12 @@ static class Halcyon {
   }
   static List<MenuEntry> MenuItems() {
     List<MenuEntry> list = new List<MenuEntry>();
-    foreach (AutomationElement e in Shallow(12, 900))
-      if (Prop(e, AutomationElement.ControlTypeProperty) as ControlType == ControlType.MenuItem) list.Add(ToMenuEntry(e));
+    HashSet<string> seen = new HashSet<string>(); // an open menu is reached both as a window and through its owner
+    foreach (AutomationElement e in Shallow(12, 900)) {
+      if (Prop(e, AutomationElement.ControlTypeProperty) as ControlType != ControlType.MenuItem) continue;
+      MenuEntry m = ToMenuEntry(e);
+      if (seen.Add(m.I.Label + "|" + Convert.ToString(Prop(e, AutomationElement.BoundingRectangleProperty), CultureInfo.InvariantCulture))) list.Add(m);
+    }
     return list;
   }
   static List<MenuEntry> MenuBarItems() {

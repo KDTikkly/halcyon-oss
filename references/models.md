@@ -40,6 +40,37 @@
   - 命令行：`halcyon.py usage`（或 `halcyon.py usage --json` 供 Antigravity 渲染对话内额度面板）。
   - Antigravity 内输入 `/halcyon` 或 `--halcyon` 即可显示当月额度消耗面板。
 
+## 内置模型 Preset（v0.5.0）
+
+只需写 `"preset"`（不写明文密钥，仅设置对应环境变量），即可开箱即用对接各家模型：
+
+```json
+{"preset": "deepseek"}
+```
+
+| preset | 默认地址 | 密钥环境变量 | 默认模型 | 视觉能力 |
+|---|---|---|---|---|
+| `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` | `gemini-3.1-flash-lite`, `gemini-3.5-flash-lite` | 支持 |
+| `deepseek` | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY` | `deepseek-chat` | 仅文本 |
+| `minimax` | `https://api.minimax.chat/v1` | `MINIMAX_API_KEY` | `MiniMax-Text-01`, `MiniMax-M1` | 仅文本 |
+| `kimi` | `https://api.moonshot.cn/v1` | `MOONSHOT_API_KEY` | `kimi-k2-0905-preview`, `moonshot-v1-8k` | 仅文本 |
+| `qwen` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` | `qwen-plus`, `qwen-vl-max` | 支持 |
+| `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | `gpt-4.1-mini`, `gpt-4o-mini` | 支持 |
+| `anthropic` | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` | `claude-haiku-4-5`, `claude-sonnet-4-5` | 支持 |
+| `ollama` | `http://127.0.0.1:11434/v1` | 免密钥（本机） | `qwen2.5:7b` | 仅文本 |
+
+一键生成各种 Harness 的配置模板（零明文密钥）：
+
+```bash
+halcyon.py init-config all          # 或指定 antigravity / claude / codex / deepseek / minimax / kimi / qwen / openai / ollama
+```
+
+## 通用 MCP 与 REST Bridge（v0.5.0）
+
+- **MCP stdio Server**：`halcyon.py mcp`（适合 Claude Code、Codex、Antigravity、Cursor、开源 Harness）
+- **OpenAI-Compatible REST Bridge**：`halcyon.py serve --port 18421`（仅监听 `127.0.0.1`，自动生成 Bearer token 存入 `~/.halcyon/server.token`），暴露 `/health`、`/v1/tools`、`/v1/execute`、`/v1/frame`、`/v1/usage`、`/v1/steer`、`/v1/stop`、`/mcp`。
+- **后台零抢鼠标（Windows）**：在 `config.json` 中设 `"background": true` 或调用时传 `--background` / `"background": true`。
+
 ## 其他服务
 新建 `~/.halcyon/config.json`（Windows：`%USERPROFILE%\.halcyon\config.json`）。模型从便宜到贵排列。
 

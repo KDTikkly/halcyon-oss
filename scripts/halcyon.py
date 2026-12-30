@@ -1,16 +1,27 @@
 #!/usr/bin/env python3
 """Halcyon: operates Mac and Windows apps by reading interface text instead of screenshots.
 A cheap model chooses the steps (run), or the calling agent does (look, do). Python 3.8+, no packages."""
-import argparse, base64, concurrent.futures, hashlib, io, json, os, queue, re, shutil, subprocess, sys, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request, zipfile
+import argparse, base64, concurrent.futures, contextlib, hashlib, hmac, http.server, io, json, os, queue, re, secrets, shutil, subprocess, sys, threading, time, types, unicodedata, urllib.error, urllib.parse, urllib.request, zipfile
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 REPO = "KDTikkly/halcyon-oss"
 WIN, HERE = sys.platform == "win32", os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~/.halcyon"); BIN, CONFIG = os.path.join(HOME, "bin"), os.environ.get("HALCYON_CONFIG") or os.path.join(HOME, "config.json")
-STATE, LAST, HALT, USAGE, UPDATE_FILE, STEER = os.path.join(HOME, "state.json"), os.path.join(HOME, "last.json"), os.path.join(HOME, "stop"), os.path.join(HOME, "usage.json"), os.path.join(HOME, "update.json"), os.path.join(HOME, "steer.jsonl")
+STATE, LAST, HALT, USAGE, UPDATE_FILE, STEER, SERVER_TOKEN = os.path.join(HOME, "state.json"), os.path.join(HOME, "last.json"), os.path.join(HOME, "stop"), os.path.join(HOME, "usage.json"), os.path.join(HOME, "update.json"), os.path.join(HOME, "steer.jsonl"), os.path.join(HOME, "server.token")
 USAGE_LOCK = threading.Lock()
+STDOUT_LOCK = threading.Lock()
 HEDGE = [1.5, 3.5, 6]  # seconds before the next model is asked as well; the first usable answer wins
-GEMINI = {"api": "openai", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"], "extra": {"reasoning_effort": "minimal"}}
+GEMINI = {"api": "openai", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"], "extra": {"reasoning_effort": "minimal"}, "vision": True}
+PRESETS = {
+    "gemini": {**GEMINI, "key_env": "GEMINI_API_KEY"},
+    "deepseek": {"api": "openai", "base_url": "https://api.deepseek.com/v1", "key_env": "DEEPSEEK_API_KEY", "models": ["deepseek-chat"], "extra": {"tool_choice": "required"}, "vision": False},
+    "minimax": {"api": "openai", "base_url": "https://api.minimax.chat/v1", "key_env": "MINIMAX_API_KEY", "models": ["MiniMax-Text-01", "MiniMax-M1"], "extra": {"tool_choice": "auto"}, "vision": False},
+    "kimi": {"api": "openai", "base_url": "https://api.moonshot.cn/v1", "key_env": "MOONSHOT_API_KEY", "models": ["kimi-k2-0905-preview", "moonshot-v1-8k"], "extra": {"tool_choice": "auto"}, "vision": False},
+    "qwen": {"api": "openai", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "key_env": "DASHSCOPE_API_KEY", "models": ["qwen-plus", "qwen-vl-max"], "extra": {"enable_thinking": False}, "vision": True},
+    "openai": {"api": "openai", "base_url": "https://api.openai.com/v1", "key_env": "OPENAI_API_KEY", "models": ["gpt-4.1-mini", "gpt-4o-mini"], "extra": {}, "vision": True},
+    "anthropic": {"api": "anthropic", "base_url": "https://api.anthropic.com", "key_env": "ANTHROPIC_API_KEY", "models": ["claude-haiku-4-5", "claude-sonnet-4-5"], "extra": {}, "vision": True},
+    "ollama": {"api": "openai", "base_url": "http://127.0.0.1:11434/v1", "key": "ollama", "models": ["qwen2.5:7b"], "extra": {"tool_choice": "auto"}, "allow_http": True, "vision": False},
+}
 # Estimated USD per 1M tokens (input, output). Override per model via config.json "prices".
 PRICES = {
     "gemini-3.1-flash-lite": (0.25, 1.50),
@@ -25,6 +36,19 @@ PRICES = {
     "gemini-3.8-flash": (1.50, 9.00),
     "gemini-2.5-pro": (1.25, 10.00),
     "gemini-3.1-pro-preview": (2.00, 12.00),
+    "deepseek-chat": (0.27, 1.10),
+    "deepseek-reasoner": (0.55, 2.19),
+    "MiniMax-Text-01": (0.20, 1.10),
+    "MiniMax-M1": (0.40, 2.20),
+    "kimi-k2-0905-preview": (0.60, 2.50),
+    "kimi-latest": (0.60, 2.50),
+    "moonshot-v1-8k": (0.20, 0.60),
+    "qwen-plus": (0.40, 1.20),
+    "qwen-vl-max": (0.80, 2.40),
+    "gpt-4.1-mini": (0.40, 1.60),
+    "gpt-4o-mini": (0.15, 0.60),
+    "claude-haiku-4-5": (1.00, 5.00),
+    "claude-sonnet-4-5": (3.00, 15.00),
 }
 # Never operated unless the user names them with --allow-app.
 BLOCKED = re.compile(r"terminal|终端|iterm|warp|ghostty|powershell|\bcmd\b|command prompt|命令提示符|regedit|注册表|registry editor|keychain|钥匙串|credential|凭据|password|密码|keepass|bitwarden|"
@@ -258,9 +282,25 @@ def env_key(name):
     return v
 
 
+def apply_preset(spec):
+    if not isinstance(spec, dict): return {}
+    pname = str(spec.get("preset") or "").strip().lower()
+    base = PRESETS.get(pname)
+    if not base: return dict(spec)
+    merged = {**base, **spec}
+    if isinstance(base.get("extra"), dict) or isinstance(spec.get("extra"), dict):
+        merged["extra"] = {**dict(base.get("extra") or {}), **dict(spec.get("extra") or {})}
+    if isinstance(base.get("model_extra"), dict) or isinstance(spec.get("model_extra"), dict):
+        merged["model_extra"] = {**dict(base.get("model_extra") or {}), **dict(spec.get("model_extra") or {})}
+    if spec.get("models"): merged["models"] = list(spec["models"])
+    elif base.get("models"): merged["models"] = list(base["models"])
+    return merged
+
+
 def resolve_tier(spec, defaults, allow_http=False):
     if not isinstance(spec, dict): return None
-    base = {k: defaults[k] for k in ("api", "base_url", "models", "extra", "model_extra") if k in defaults}
+    spec = apply_preset(spec)
+    base = {k: defaults[k] for k in ("api", "base_url", "models", "extra", "model_extra", "vision", "allow_http", "preset") if k in defaults}
     if not spec.get("base_url") and not base.get("base_url"): base = {**GEMINI, **base}
     elif spec.get("base_url") and not spec.get("api") and not base.get("api"): base["api"] = "openai"
     merged = {**base, **spec}
@@ -268,13 +308,14 @@ def resolve_tier(spec, defaults, allow_http=False):
     if "model_extra" not in spec and "model_extra" in base: merged["model_extra"] = dict(base["model_extra"])
     key = merged.get("key") or env_key(merged.get("key_env") or "")
     if not key or not merged.get("base_url") or not merged.get("models"): return None
-    check_https(merged["base_url"], merged.get("allow_http") or allow_http)
+    check_https(merged["base_url"], bool(merged.get("allow_http") or allow_http))
     return {**merged, "key": key, "base_url": merged["base_url"].rstrip("/"), "models": list(merged["models"])}
 
 
 def provider():
     """Where the cheap model(s) live, or None. Keys are read, never printed."""
     c = load(CONFIG)
+    if not isinstance(c, dict): c = {}
     budget = float(c["monthly_budget_usd"]) if c.get("monthly_budget_usd") is not None else None
     prices = c.get("prices") if isinstance(c.get("prices"), dict) else {}
     allow_http = bool(c.get("allow_http"))
@@ -288,7 +329,8 @@ def provider():
         if budget is not None: out["monthly_budget_usd"] = budget
         return out
     if "free" in c or "paid" in c:
-        defaults = {k: c[k] for k in ("api", "base_url", "extra", "model_extra") if k in c}
+        top = apply_preset(c) if c.get("preset") else c
+        defaults = {k: top[k] for k in ("api", "base_url", "extra", "model_extra", "vision", "allow_http", "preset") if k in top}
         if not defaults.get("base_url"): defaults = {**GEMINI, **defaults}
         tiers = {}
         for name in ("free", "paid"):
@@ -310,6 +352,9 @@ def provider():
             "free_key_env": (c.get("free") or {}).get("key_env", "") if isinstance(c.get("free"), dict) else "",
             "paid_key_env": (c.get("paid") or {}).get("key_env", "") if isinstance(c.get("paid"), dict) else "",
         }
+    if c.get("preset"):
+        c = apply_preset(c)
+        allow_http = bool(c.get("allow_http") or allow_http)
     if not c.get("base_url"):
         free_key = env_key("GEMINI_FREE_API_KEY")
         paid_key = env_key("GEMINI_API_KEY") or env_key("GOOGLE_API_KEY")
@@ -365,6 +410,21 @@ def build_chain(a, api):
 def interception_policy(api=None):
     p = str(((api or {}).get("interception_policy")) or (load(CONFIG).get("policy") if isinstance(load(CONFIG), dict) else "") or "skydive").strip().lower()
     return p if p in ("skydive", "strict") else "skydive"
+
+
+def use_background(a, api=None):
+    if not WIN: return False
+    req = getattr(a, "background", None)
+    if req is True: return True
+    if req is False: return False
+    c = load(CONFIG)
+    return bool(isinstance(c, dict) and c.get("background") is True)
+
+
+def append_steer(text):
+    os.makedirs(HOME, exist_ok=True)
+    with open(STEER, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"t": time.time(), "text": str(text)}, ensure_ascii=False) + "\n")
 
 
 def read_steers(since):
@@ -607,6 +667,7 @@ class Halcyon:
         self.spots, self.first, self.seeing, self.blind = [], 0, a.see, ""
         self.log, self.elems, self.labels, self.menus, self.find = [], [], [], [], ""
         self.dirty, self.calls, self.tokens, self.t_model, self.saved, self.cost = False, 0, 0, 0.0, None, 0.0
+        self.bg = use_background(a, api)
         self.chain = build_chain(a, api)
         self.down = {m: t for m, t in load(STATE).get("down", {}).items() if time.time() - t < 300}
         self.model = next((m for m in self.chain if m not in self.down), self.chain[0]) if self.chain else ""
@@ -753,10 +814,19 @@ class Halcyon:
             url, head = "/chat/completions", {"Authorization": "Bearer " + c["key"]}
             body = {"model": real_model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}], "tool_choice": {"type": "function", "function": {"name": name}},
                     "tools": [{"type": "function", "function": {"name": name, "description": tool["description"], "parameters": tool["input_schema"]}}], **extra}
-        if "tool_choice" in extra and extra["tool_choice"].get("name"): body["tool_choice"] = {**extra["tool_choice"], "name": name}
+        if "tool_choice" in extra:
+            tc = extra["tool_choice"]
+            if isinstance(tc, str): body["tool_choice"] = tc
+            elif isinstance(tc, dict):
+                if claude and tc.get("name"): body["tool_choice"] = {**tc, "name": name}
+                elif not claude and isinstance(tc.get("function"), dict): body["tool_choice"] = {**tc, "function": {**tc["function"], "name": name}}
+                else: body["tool_choice"] = tc
         req = urllib.request.Request(c["base_url"] + url, json.dumps(body).encode(), {**head, "content-type": "application/json", "User-Agent": "halcyon/1"})
         try: box.put((model, json.load(urllib.request.urlopen(req, timeout=90 if pictures else 30)), None))
-        except urllib.error.HTTPError as e: box.put((model, None, f"HTTP {e.code} {e.read(300).decode('utf-8', 'replace')}".replace(c["key"], "***")))
+        except urllib.error.HTTPError as e:
+            detail = e.read(300).decode("utf-8", "replace")
+            tip = "（当前模型可能不支持图片/视觉输入，请切换带视觉能力的 preset 或模型）" if pictures and e.code == 400 and re.search(r"image|vision|multimodal", detail, re.I) else ""
+            box.put((model, None, f"HTTP {e.code} {detail}{tip}".replace(c["key"], "***")))
         except Exception as e: box.put((model, None, str(e).replace(c["key"], "***")))
 
     def think(self, screen):
@@ -909,18 +979,19 @@ class Halcyon:
                 if why: self.confirm(why, f"{self.name} · hold {text!r}", text, s)
                 if self.a.dry_run: return True, "dry run, not executed"
                 self.dirty = True
-                r = self.ax.ask({"op": "hold", "text": text, "ms": max(20, min(5000, int(s.get("ms") or 300))), "scan": bool(s.get("scan", True))}, 30)
+                r = self.ax.ask({"op": "hold", "text": text, "ms": max(20, min(5000, int(s.get("ms") or 300))), "scan": bool(s.get("scan", True)), **({"bg": True} if getattr(self, "bg", False) else {})}, 30)
             else:
                 if s.get("risky") is True: self.confirm("模型标记为敏感操作", f"{self.name} · {do}", do, s)
                 if self.a.dry_run: return True, "dry run, not executed"
                 self.dirty = True
                 norm = bool(s.get("norm", True))
+                bg_opt = {"bg": True} if getattr(self, "bg", False) else {}
                 if do == "click_xy":
-                    r = self.ax.ask({"op": "click_xy", "x": float(s.get("x") or 0), "y": float(s.get("y") or 0), "norm": norm, "count": max(1, min(2, int(s.get("count") or 1))), "button": str(s.get("button") or "left"), "hold_ms": max(10, min(2000, int(s.get("ms") or 30))), "restore": bool(s.get("restore", True))}, 30)
+                    r = self.ax.ask({"op": "click_xy", "x": float(s.get("x") or 0), "y": float(s.get("y") or 0), "norm": norm, "count": max(1, min(2, int(s.get("count") or 1))), "button": str(s.get("button") or "left"), "hold_ms": max(10, min(2000, int(s.get("ms") or 30))), "restore": bool(s.get("restore", True)), **bg_opt}, 30)
                 elif do == "drag":
-                    r = self.ax.ask({"op": "drag", "x": float(s.get("x") or 0), "y": float(s.get("y") or 0), "x2": float(s.get("x2") or 0), "y2": float(s.get("y2") or 0), "norm": norm, "button": str(s.get("button") or "left"), "ms": max(40, min(5000, int(s.get("ms") or 250))), "steps": max(4, min(60, int(s.get("steps") or 16)))}, 30)
+                    r = self.ax.ask({"op": "drag", "x": float(s.get("x") or 0), "y": float(s.get("y") or 0), "x2": float(s.get("x2") or 0), "y2": float(s.get("y2") or 0), "norm": norm, "button": str(s.get("button") or "left"), "ms": max(40, min(5000, int(s.get("ms") or 250))), "steps": max(4, min(60, int(s.get("steps") or 16))), **bg_opt}, 30)
                 elif do == "move":
-                    r = self.ax.ask({"op": "move", "x": float(s.get("x") or 0), "y": float(s.get("y") or 0), "norm": norm}, 30)
+                    r = self.ax.ask({"op": "move", "x": float(s.get("x") or 0), "y": float(s.get("y") or 0), "norm": norm, **bg_opt}, 30)
                 else:
                     r = self.ax.ask({"op": "move_rel", "dx": int(s.get("dx") or 0), "dy": int(s.get("dy") or 0), "steps": max(1, min(60, int(s.get("steps") or 8))), "ms": max(0, min(3000, int(s.get("ms") or 80)))}, 30)
             if not r["ok"]:
@@ -952,11 +1023,15 @@ class Halcyon:
                     if not r["ok"] or r["done"]: return r["ok"], r.get("out", "")
                 r = self.ax.ask({"op": "focus", "n": n})
                 if not r["ok"]: return False, r["out"]
-            r = self.ax.ask({"op": "front"})
-            if not r["ok"]: return False, r["out"]
-            r = self.ax.ask({"op": do, "text": text, **({"scan": True} if do == "key" and s.get("scan") else {})}, 120)
+            bg_on = bool(getattr(self, "bg", False))
+            if not (do == "key" and bg_on):
+                r = self.ax.ask({"op": "front"})
+                if not r["ok"]: return False, r["out"]
+            r = self.ax.ask({"op": do, "text": text, **({"scan": True} if do == "key" and s.get("scan") else {}), **({"bg": True} if do == "key" and bg_on else {})}, 120)
             if not r["ok"] and "anti-cheat" in str(r.get("out") or "").lower():
                 raise Stop(2, "检测到反作弊保护，Halcyon 禁止向该游戏发送任何自动化输入（保护账号安全）。")
+            if not r["ok"] and "user_wins" in str(r.get("out") or "").lower():
+                raise Stop(8, "用户接管控制（User Wins），已立即释放所有按键并暂停。")
             return r["ok"], r.get("out", "")
         if do == "menu": r = self.ax.ask({"op": "menu", "path": [x.strip() for x in re.split(r"\s*(?:>|→|›)\s*", text) if x.strip()]})
         elif do == "scroll": r = self.ax.ask({"op": "scroll", "dir": text if text in ("up", "down", "left", "right") else "down", **({"n": n} if n is not None and not drawn else {})})
@@ -1264,25 +1339,39 @@ class Player(Halcyon):
         if not ok: raise Stop(1, out)
         if interception_policy(self.api) == "strict" and (CHAT.search(self.title) or SETTINGS.search(self.title)):
             raise Stop(3, f"需要确认：严格策略下游戏模式不允许用于「{self.name}」。")
-        empty = fails = 0
+        bg = bool(getattr(self, "bg", False))
+        empty = fails = bg_stale = 0
+        bg_warned = False
         prev_jpg, last_mark, last_steer_t = None, None, self.began
         for turn in range(1, self.a.turns + 1):
             self.stop_asked()
             for ts, note in read_steers(last_steer_t):
                 last_steer_t = max(last_steer_t, ts)
                 self.notes = (self.notes + [f"- [LIVE USER STEER] {note}"])[-20:]
-            ua = self.ax.ask({"op": "user_active"}, 10)
-            if ua.get("ok") and ua.get("active"):
-                raise Stop(8, "用户接管控制（User Wins），已立即释放所有按键并暂停。")
-            req = {"op": "frame", "max": self.a.size, "quality": 75, "grid": not self.a.no_grid, "fast": True}
+            if not bg:
+                ua = self.ax.ask({"op": "user_active"}, 10)
+                if ua.get("ok") and ua.get("active"):
+                    raise Stop(8, "用户接管控制（User Wins），已立即释放所有按键并暂停。")
+            req = {"op": "frame", "max": self.a.size, "quality": 75, "grid": not self.a.no_grid, "fast": not bg}
             if last_mark: req["mark"] = last_mark
             f = self.ax.ask(req, 40)
             if not f["ok"]: raise Stop(1, f.get("out") or "无法截取游戏画面。")
             hist = "\n".join(self.log[-20:]) or "(nothing)"
             notes = "\n\nNotes:\n" + "\n".join(self.notes) if self.notes else ""
             change = float(f.get("change") or 0.0)
+            if bg and turn > 1 and change < 0.5:
+                bg_stale += 1
+            else:
+                bg_stale = 0
+            bg_note = ""
+            if bg and bg_stale >= 2:
+                bg_note = "\nWARNING: Background PostMessage mode detected almost no screen change (change < 0.5) for 2 turns; this app may ignore background messages. Consider re-running without --background for foreground cursor-restore + User Wins mode."
+                if not bg_warned and not getattr(self.a, "quiet", False):
+                    print("（提示：后台 PostMessage 连续 2 轮画面几乎未变化，该应用可能忽略后台消息，可去掉 --background 改用前台归位光标 + User Wins 模式）", flush=True)
+                    bg_warned = True
             warn = "\nWARNING: Screen barely changed after your last action — check the cyan marker against the target and adjust your coordinates or hold duration!" if turn > 1 and change < 0.8 else ""
-            prompt = f"Goal: {self.a.task}\n\nTurn {turn}/{self.a.turns} · Window: {f.get('title') or self.title} · Size: {f.get('w')}x{f.get('h')} · Pixel change: {change}{warn}\nDone so far:\n{hist}{notes}\n\nCoordinates are normalized 0..1000 matching the yellow grid labels."
+            mode_tag = " · Mode: background (no cursor steal)" if bg else ""
+            prompt = f"Goal: {self.a.task}\n\nTurn {turn}/{self.a.turns} · Window: {f.get('title') or self.title} · Size: {f.get('w')}x{f.get('h')} · Pixel change: {change}{mode_tag}{warn}{bg_note}\nDone so far:\n{hist}{notes}\n\nCoordinates are normalized 0..1000 matching the yellow grid labels."
             parts = [prompt]
             if prev_jpg:
                 parts += ["\nPrevious frame:", {"jpg": prev_jpg}, "\nCurrent frame (cyan marker shows your last click/drag):", {"jpg": f["jpg"]}]
@@ -1306,7 +1395,11 @@ class Player(Halcyon):
                 if not ok: fails += 1; break
             if fails >= 3 and self.step_up("失败 3 次"): fails = 0
             if self.a.dry_run: raise Stop(0, "试运行结束，没有执行任何操作。")
-            if self.a.interval > 0: time.sleep(self.a.interval)
+            if self.a.interval > 0:
+                if change >= 6.0: sleep_s = max(0.05, self.a.interval * 0.5)
+                elif turn > 1 and change < 0.5: sleep_s = min(1.5, self.a.interval * 2.0)
+                else: sleep_s = self.a.interval
+                time.sleep(sleep_s)
         raise Stop(1, f"用完 {self.a.turns} 轮还没完成。")
 
 
@@ -1351,7 +1444,7 @@ def apply_update(target_dir=None, repo=REPO):
     check_https(zip_url, False)
     req = urllib.request.Request(zip_url, headers={"User-Agent": f"halcyon/{__version__}"})
     raw = urllib.request.urlopen(req, timeout=60).read()
-    keep = ("SKILL.md", "README.md", "CHANGELOG.md", "references/models.md", "scripts/halcyon.py", "scripts/PROTOCOL.md", "scripts/win/HalcyonWin.cs", "scripts/mac/HalcyonMac.swift")
+    keep = ("plugin.json", "mcp_config.json", "pyproject.toml", "assets/logo.png", "rules/AGENTS.md", "skills/halcyon/SKILL.md", "SKILL.md", "README.md", "CHANGELOG.md", "ROADMAP.md", "references/models.md", "scripts/__init__.py", "scripts/halcyon.py", "scripts/mcp-launcher.mjs", "scripts/PROTOCOL.md", "scripts/win/HalcyonWin.cs", "scripts/mac/HalcyonMac.swift")
     updated = []
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
         prefix = zf.namelist()[0].split("/")[0] + "/"
@@ -1387,7 +1480,7 @@ def prompt_update_dialog(cur, latest, must=False):
 
 
 def maybe_enforce_update(mode):
-    if mode in ("setup", "stop", "usage", "update") or os.environ.get("HALCYON_NO_UPDATE_CHECK"): return
+    if mode in ("setup", "stop", "usage", "update", "mcp", "serve", "init-config") or os.environ.get("HALCYON_NO_UPDATE_CHECK"): return
     c = load(CONFIG)
     if isinstance(c, dict) and c.get("require_latest") is False and c.get("auto_update") is False: return
     info = check_update(force=False)
@@ -1415,6 +1508,476 @@ def maybe_enforce_update(mode):
         print(f"ℹ️  发现 Halcyon 新版本 v{latest}（当前 v{__version__}），可运行 halcyon.py update 更新。", file=sys.stderr, flush=True)
 
 
+HALCYON_TOOLS = [
+    {
+        "name": "halcyon_look",
+        "description": "Inspect a desktop app window's accessibility elements and local OCR text without taking actions.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["app"],
+            "properties": {
+                "app": {"type": "string", "description": "App name or executable path"},
+                "find": {"type": "string", "description": "Optional substring filter"},
+                "see": {"type": "boolean", "description": "Force local OCR screen inspection"},
+                "read_only": {"type": "boolean", "default": True},
+            },
+        },
+    },
+    {
+        "name": "halcyon_do",
+        "description": "Execute a JSON batch of deterministic UI steps on a desktop app and print the resulting UI state.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["app", "steps"],
+            "properties": {
+                "app": {"type": "string"},
+                "steps": {"type": "array", "items": {"type": "object"}, "description": "Array of Halcyon step objects (press, set, type, menu, key, scroll, wait, see, open, url)"},
+                "background": {"type": "boolean", "description": "Windows zero-cursor-steal PostMessage mode"},
+                "allow": {"type": "array", "items": {"type": "string"}},
+                "allow_app": {"type": "array", "items": {"type": "string"}},
+                "on": {"type": "array", "items": {"type": "string"}},
+                "dry_run": {"type": "boolean"},
+                "read_only": {"type": "boolean"},
+            },
+        },
+    },
+    {
+        "name": "halcyon_run",
+        "description": "Delegate a desktop app task to the configured cheap/routing LLM loop.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["task"],
+            "properties": {
+                "task": {"type": "string"},
+                "app": {"type": "string"},
+                "tier": {"type": "string", "enum": ["auto", "free", "paid"], "default": "auto"},
+                "model": {"type": "string"},
+                "turns": {"type": "integer", "default": 20},
+                "read_only": {"type": "boolean"},
+                "background": {"type": "boolean"},
+                "on": {"type": "array", "items": {"type": "string"}},
+                "allow": {"type": "array", "items": {"type": "string"}},
+                "allow_app": {"type": "array", "items": {"type": "string"}},
+                "dry_run": {"type": "boolean"},
+            },
+        },
+    },
+    {
+        "name": "halcyon_play",
+        "description": "Play or test a non-anti-cheat desktop game or canvas app with gridded vision feedback (Skydive policy).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["task", "app"],
+            "properties": {
+                "task": {"type": "string"},
+                "app": {"type": "string"},
+                "tier": {"type": "string", "enum": ["auto", "free", "paid"], "default": "auto"},
+                "model": {"type": "string"},
+                "turns": {"type": "integer", "default": 30},
+                "size": {"type": "integer", "default": 960},
+                "interval": {"type": "number", "default": 0.15},
+                "background": {"type": "boolean", "description": "Windows zero-cursor-steal PostMessage mode"},
+                "no_grid": {"type": "boolean"},
+                "dry_run": {"type": "boolean"},
+            },
+        },
+    },
+    {
+        "name": "halcyon_watch",
+        "description": "Answer questions about a local video file or live window timeline using vision frames (private text redacted).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["task"],
+            "properties": {
+                "task": {"type": "string"},
+                "file": {"type": "string"},
+                "app": {"type": "string"},
+                "tier": {"type": "string", "enum": ["auto", "free", "paid"], "default": "auto"},
+                "start": {"type": "string"},
+                "end": {"type": "string"},
+                "frames": {"type": "integer", "default": 300},
+                "size": {"type": "integer", "default": 768},
+                "minutes": {"type": "number", "default": 10},
+                "every": {"type": "number", "default": 2},
+                "subtitles": {"type": "string"},
+                "save": {"type": "string"},
+                "notes": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "halcyon_steer",
+        "description": "Send a live steering instruction to an active halcyon play session without interrupting it.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["text"],
+            "properties": {"text": {"type": "string"}},
+        },
+    },
+    {
+        "name": "halcyon_usage",
+        "description": "Return current month's local Halcyon quota usage, budget cap status, and model breakdown (no secrets).",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "halcyon_stop",
+        "description": "Signal any running Halcyon task to halt safely before its next step.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+]
+_TOOL_NAMES = {t["name"] for t in HALCYON_TOOLS}
+
+
+def mcp_tools():
+    return [dict(t) for t in HALCYON_TOOLS]
+
+
+def openai_tools():
+    return [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["inputSchema"]}} for t in HALCYON_TOOLS]
+
+
+def _tool_args(mode, d):
+    return types.SimpleNamespace(
+        _mode=mode,
+        task=str(d.get("task") or ""),
+        app=d.get("app") or "",
+        file=str(d.get("file") or ""),
+        model=d.get("model") or None,
+        tier=str(d.get("tier") or "auto"),
+        turns=int(d.get("turns") or (30 if mode == "play" else 20)),
+        size=int(d.get("size") or (960 if mode == "play" else 768)),
+        interval=float(d["interval"]) if d.get("interval") is not None else 0.15,
+        no_grid=bool(d.get("no_grid", False)),
+        start=d.get("start") or None,
+        end=d.get("end") or None,
+        frames=int(d.get("frames") or 300),
+        subtitles=d.get("subtitles") or None,
+        save=d.get("save") or None,
+        notes=d.get("notes") or None,
+        minutes=float(d["minutes"]) if d.get("minutes") is not None else 10.0,
+        every=float(d["every"]) if d.get("every") is not None else 2.0,
+        dry_run=bool(d.get("dry_run", False)),
+        find=str(d.get("find") or ""),
+        allow=list(d.get("allow") or []),
+        allow_app=list(d.get("allow_app") or []),
+        quiet=bool(d.get("quiet", False)),
+        see=bool(d.get("see", False)),
+        allow_icons=bool(d.get("allow_icons", False)),
+        picture="",
+        read_only=bool(d.get("read_only", mode == "look")),
+        on=list(d.get("on") or []),
+        show_private=bool(d.get("show_private", False)),
+        send_picture=bool(d.get("send_picture", False)),
+        background=d.get("background") if isinstance(d.get("background"), bool) else None,
+    )
+
+
+def dispatch_tool(name, arguments=None):
+    """Unified tool runner shared by MCP stdio/HTTP and the local OpenAI-compatible REST bridge."""
+    if name not in _TOOL_NAMES:
+        return {"ok": False, "exit_code": 2, "output": f"Unknown tool: {name}"}
+    d = arguments if isinstance(arguments, dict) else {}
+    if name == "halcyon_usage":
+        s = usage_summary()
+        return {"ok": True, "exit_code": 0, "output": json.dumps(s, ensure_ascii=False, indent=2), "data": s}
+    if name == "halcyon_steer":
+        txt = str(d.get("text") or "").strip()
+        if not txt: return {"ok": False, "exit_code": 2, "output": "Missing required argument: text"}
+        append_steer(txt)
+        return {"ok": True, "exit_code": 0, "output": "Sent live steering instruction."}
+    if name == "halcyon_stop":
+        os.makedirs(HOME, exist_ok=True); open(HALT, "w").close()
+        return {"ok": True, "exit_code": 0, "output": "Signaled running Halcyon task to stop."}
+
+    mode = name[len("halcyon_"):]
+    a = _tool_args(mode, d)
+    if mode in ("look", "do", "play") and not a.app:
+        return {"ok": False, "exit_code": 2, "output": "Missing required argument: app"}
+    if mode in ("run", "play", "watch") and not a.task:
+        return {"ok": False, "exit_code": 2, "output": "Missing required argument: task"}
+    steps = []
+    if mode == "do":
+        raw_steps = d.get("steps")
+        if isinstance(raw_steps, str):
+            try: raw_steps = json.loads(raw_steps)
+            except ValueError as e: return {"ok": False, "exit_code": 2, "output": f"Invalid steps JSON: {e}"}
+        if not isinstance(raw_steps, list): raw_steps = [raw_steps]
+        steps = [x for x in map(tidy, raw_steps) if x]
+        if not steps: return {"ok": False, "exit_code": 2, "output": "No executable steps provided."}
+
+    buf = io.StringIO()
+    h, code, msg, lock = None, 1, "", None
+    prev_no_dlg = os.environ.get("HALCYON_NO_DIALOG")
+    with STDOUT_LOCK:
+        os.environ["HALCYON_NO_DIALOG"] = "1"
+        try:
+            with contextlib.redirect_stdout(buf):
+                api = provider() if mode in ("run", "watch", "play") else None
+                if mode == "watch" and not (a.file or a.app or a.notes):
+                    raise Stop(2, "Provide file, app, or notes for halcyon_watch.")
+                if mode == "watch" and not api:
+                    raise Stop(6, "No vision model configured. See references/models.md.")
+                if mode == "play" and not api:
+                    raise Stop(6, "No vision model configured for game mode. See references/models.md.")
+                if mode == "run" and not api:
+                    raise Stop(6, "No routing model configured; use halcyon_look and halcyon_do.")
+                lock = None if mode == "watch" and not a.app else one_at_a_time()
+                h = (Watcher if mode == "watch" else Player if mode == "play" else Halcyon)(a, api)
+                if mode == "do": h.mask.known = json.dumps(steps, ensure_ascii=False).lower()
+                if mode == "run": h.go()
+                if mode == "play": h.play()
+                if mode == "watch": h.watch(); code, msg = 0, h.done
+                if mode == "look":
+                    ok, out = h.open(a.app)
+                    if not ok: raise Stop(1, out)
+                    h.find = a.find; h.show(); code = 0
+                if mode == "do":
+                    code = h.by_hand(steps); print("--- 现在的界面"); h.show()
+        except Stop as s:
+            code, msg = s.code, s.msg
+        except SystemExit as e:
+            code, msg = 1, str(e)
+        except Exception as e:
+            code, msg = 1, f"{type(e).__name__}: {e}"
+        finally:
+            if h:
+                if msg: msg = h.mask(msg)
+                h.close()
+            if lock:
+                try: lock.close()
+                except OSError: pass
+            if prev_no_dlg is None: os.environ.pop("HALCYON_NO_DIALOG", None)
+            else: os.environ["HALCYON_NO_DIALOG"] = prev_no_dlg
+    out_txt = buf.getvalue()
+    if h: out_txt = h.mask(out_txt)
+    parts = [p for p in (out_txt.strip(), msg.strip()) if p]
+    return {"ok": code == 0, "exit_code": code, "output": "\n".join(parts) or ("ok" if code == 0 else f"exit {code}")}
+
+
+def handle_mcp_message(msg):
+    """Handles a single MCP JSON-RPC 2.0 request or notification; returns dict or None for notifications."""
+    if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
+        return {"jsonrpc": "2.0", "id": msg.get("id") if isinstance(msg, dict) else None, "error": {"code": -32600, "message": "Invalid Request"}}
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+    if method in ("notifications/initialized", "notifications/cancelled") or (isinstance(method, str) and method.startswith("notifications/") and req_id is None):
+        return None
+    if req_id is None and not method:
+        return None
+    if method == "initialize":
+        client_ver = str(params.get("protocolVersion") or "2024-11-05")
+        ver = client_ver if client_ver in ("2024-11-05", "2025-03-26", "2025-06-18") else "2024-11-05"
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": ver,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "halcyon", "version": __version__},
+            },
+        }
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": mcp_tools()}}
+    if method == "tools/call":
+        tname = str(params.get("name") or "")
+        targs = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        res = dispatch_tool(tname, targs)
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {"content": [{"type": "text", "text": res["output"]}], "isError": not res["ok"]},
+        }
+    if req_id is None:
+        return None
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+
+
+def mcp_stdio_serve():
+    """Zero-dependency newline-delimited JSON-RPC 2.0 MCP server on stdin/stdout."""
+    real_out = sys.__stdout__ or sys.stdout
+    for line in sys.stdin:
+        s = line.strip()
+        if not s: continue
+        try:
+            msg = json.loads(s)
+        except ValueError:
+            resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+        else:
+            resp = handle_mcp_message(msg)
+        if resp is not None:
+            real_out.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            real_out.flush()
+
+
+def resolve_server_token(explicit=None):
+    tok = (explicit or os.environ.get("HALCYON_SERVER_TOKEN") or "").strip()
+    if tok: return tok, "env/arg"
+    if os.path.exists(SERVER_TOKEN):
+        try:
+            tok = open(SERVER_TOKEN, encoding="utf-8").read().strip()
+            if tok: return tok, SERVER_TOKEN
+        except OSError:
+            pass
+    tok = secrets.token_urlsafe(24)
+    os.makedirs(HOME, exist_ok=True)
+    with open(SERVER_TOKEN, "w", encoding="utf-8") as f: f.write(tok + "\n")
+    if not WIN: os.chmod(SERVER_TOKEN, 0o600)
+    return tok, SERVER_TOKEN
+
+
+def make_http_handler(token):
+    class HalcyonHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args): pass
+
+        def _send_json(self, code, payload):
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _auth_ok(self):
+            auth = str(self.headers.get("Authorization") or "")
+            if not auth.startswith("Bearer "): return False
+            return hmac.compare_digest(auth[7:].strip(), token)
+
+        def _read_json(self):
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                self._send_json(400, {"ok": False, "error": "invalid content-length"}); return None, False
+            if n < 0 or n > 4_000_000:
+                self._send_json(413, {"ok": False, "error": "payload too large"}); return None, False
+            raw = self.rfile.read(n) if n else b"{}"
+            try:
+                return json.loads(raw.decode("utf-8")), True
+            except ValueError:
+                self._send_json(400, {"ok": False, "error": "invalid json"}); return None, False
+
+        def do_GET(self):
+            path = urllib.parse.urlsplit(self.path).path
+            if path == "/health":
+                self._send_json(200, {"ok": True, "version": __version__, "platform": sys.platform}); return
+            if not self._auth_ok():
+                self._send_json(401, {"ok": False, "error": "unauthorized"}); return
+            if path == "/v1/tools":
+                self._send_json(200, {"object": "list", "tools": openai_tools()}); return
+            if path == "/v1/usage":
+                self._send_json(200, usage_summary()); return
+            self._send_json(404, {"ok": False, "error": "not found"})
+
+        def do_POST(self):
+            path = urllib.parse.urlsplit(self.path).path
+            if not self._auth_ok():
+                self._send_json(401, {"ok": False, "error": "unauthorized"}); return
+            body, ok = self._read_json()
+            if not ok: return
+            if not isinstance(body, dict):
+                self._send_json(400, {"ok": False, "error": "expected json object"}); return
+            if path == "/v1/steer":
+                txt = str(body.get("text") or "").strip()
+                if not txt: self._send_json(400, {"ok": False, "error": "missing text"}); return
+                append_steer(txt); self._send_json(200, {"ok": True}); return
+            if path == "/v1/stop":
+                os.makedirs(HOME, exist_ok=True); open(HALT, "w").close()
+                self._send_json(200, {"ok": True}); return
+            if path == "/v1/execute":
+                call_id = body.get("id")
+                fn = body.get("function")
+                if isinstance(fn, dict):
+                    tname = str(fn.get("name") or "")
+                    targs = fn.get("arguments")
+                    if isinstance(targs, str):
+                        try: targs = json.loads(targs)
+                        except ValueError as e: self._send_json(400, {"ok": False, "error": f"bad arguments json: {e}"}); return
+                else:
+                    tname = str(body.get("name") or "")
+                    targs = body.get("arguments") or {}
+                res = dispatch_tool(tname, targs)
+                out = {**res, **({"tool_call_id": call_id} if call_id is not None else {})}
+                self._send_json(200, out); return
+            if path == "/v1/frame":
+                app = str(body.get("app") or "").strip()
+                if not app: self._send_json(400, {"ok": False, "error": "missing app"}); return
+                a = _tool_args("look", {"app": app, "background": body.get("background") if isinstance(body.get("background"), bool) else None})
+                h, lock = None, None
+                try:
+                    lock = one_at_a_time()
+                    h = Halcyon(a, None)
+                    ok_open, open_out = h.open(app)
+                    if not ok_open: raise Stop(1, open_out)
+                    req = {"op": "frame", "max": int(body.get("max") or 960), "quality": int(body.get("quality") or 75), "grid": bool(body.get("grid", True)), "fast": not bool(h.bg)}
+                    if isinstance(body.get("mark"), dict): req["mark"] = body["mark"]
+                    fr = h.ax.ask(req, 40)
+                    if not fr.get("ok"): raise Stop(1, fr.get("out") or "frame failed")
+                    self._send_json(200, {"ok": True, "jpg": fr.get("jpg", ""), "w": fr.get("w", 0), "h": fr.get("h", 0), "change": fr.get("change", 0.0), "title": h.mask(str(fr.get("title") or ""))})
+                except Stop as s:
+                    self._send_json(400 if s.code == 2 else 500, {"ok": False, "exit_code": s.code, "error": s.msg})
+                except SystemExit as e:
+                    self._send_json(409, {"ok": False, "error": str(e)})
+                finally:
+                    if h: h.close()
+                    if lock:
+                        try: lock.close()
+                        except OSError: pass
+                return
+            if path == "/mcp":
+                resp = handle_mcp_message(body)
+                if resp is None:
+                    self.send_response(202); self.send_header("Content-Length", "0"); self.end_headers(); return
+                self._send_json(200, resp); return
+            self._send_json(404, {"ok": False, "error": "not found"})
+
+    return HalcyonHandler
+
+
+def serve_http(host="127.0.0.1", port=18421, token=None, allow_remote=False):
+    if host not in ("127.0.0.1", "localhost", "::1") and not allow_remote:
+        raise Stop(2, f"安全限制：拒绝绑定非本机地址 {host}（如需局域网访问请显式加 --allow-remote 并保护好 Bearer token）。")
+    tok, src = resolve_server_token(token)
+    srv = http.server.ThreadingHTTPServer((host, port), make_http_handler(tok))
+    actual_port = srv.server_address[1]
+    hint = f"{tok[:3]}...{tok[-4:]}" if len(tok) >= 10 else "***"
+    print(f"Halcyon v{__version__} HTTP/MCP Bridge running at http://{host}:{actual_port}", file=sys.stderr, flush=True)
+    print(f"Bearer token ({src}): {hint}", file=sys.stderr, flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+
+
+def init_config_cmd(target="all"):
+    t = (target or "all").strip().lower()
+    script_path = os.path.abspath(__file__)
+    py_cmd = "py" if WIN else "python3"
+    py_args = ["-3", "-u", script_path, "mcp"] if WIN else ["-u", script_path, "mcp"]
+    out = {}
+    if t in ("all", "antigravity"):
+        out["antigravity_mcp_config.json"] = {"mcpServers": {"halcyon-desktop": {"command": "node", "args": ["${PLUGIN_ROOT}/scripts/mcp-launcher.mjs"]}}}
+    if t in ("all", "claude"):
+        out["claude_mcp.json"] = {"mcpServers": {"halcyon": {"command": py_cmd, "args": py_args}}}
+    if t in ("all", "codex"):
+        out["codex_mcp.json"] = {"mcp_servers": {"halcyon": {"command": py_cmd, "args": py_args}}}
+    if t in ("all", *PRESETS.keys()):
+        chosen = PRESETS.keys() if t == "all" else [t]
+        out["presets"] = {}
+        for k in chosen:
+            p = PRESETS[k]
+            cfg = {"preset": k, "models": list(p["models"])}
+            if p.get("key_env"): cfg["key_env"] = p["key_env"]
+            if k == "gemini": cfg["monthly_budget_usd"] = 10.0
+            out["presets"][k] = cfg
+    if not out:
+        raise Stop(2, f"未知目标：{target}。可选：all、antigravity、claude、codex、{'、'.join(PRESETS.keys())}")
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+
+
 def setup():
     p = helper_path(force=not WIN); h = Helper([p]); r = h.ask({"op": "trusted"}); ok = r.get("trusted"); h.p.stdin.close(); api = provider()
     print(f"✅ 界面助手可用（Halcyon v{__version__}）"); print("✅ 有界面操作权限" if ok else "⛔ 缺辅助功能权限：系统设置 → 隐私与安全性 → 辅助功能，打开运行 Halcyon 的应用（例如 Antigravity）")
@@ -1439,9 +2002,10 @@ def main():
     for s in (sys.stdout, sys.stderr, sys.stdin):
         if hasattr(s, "reconfigure"): s.reconfigure(encoding="utf-8", errors="replace")
     if len(sys.argv) > 1 and sys.argv[1] in ("--version", "-V"): print(f"halcyon {__version__}"); return
-    mode = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in ("look", "do", "run", "watch", "play", "setup", "stop", "steer", "usage", "update") else "run"
+    modes = ("look", "do", "run", "watch", "play", "setup", "stop", "steer", "usage", "update", "mcp", "serve", "init-config")
+    mode = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in modes else "run"
     argv = sys.argv[2:] if len(sys.argv) > 1 and sys.argv[1] == mode else sys.argv[1:]
-    p = argparse.ArgumentParser(prog="halcyon", description="读界面文字/画面来操作 Mac 和 Windows 应用与游戏。用法：run \"任务\" | play \"目标\" --app 游戏名 | steer \"新指示\" | look | do | watch \"问题\" 视频文件 | usage | update | stop | setup")
+    p = argparse.ArgumentParser(prog="halcyon", description="读界面文字/画面来操作 Mac 和 Windows 应用与游戏。支持 MCP / REST 通用接口。用法：run | play | steer | look | do | watch | mcp | serve | init-config | usage | update | stop | setup")
     if mode == "steer":
         p.add_argument("text", help="向正在运行的 play 任务发送实时引导指令")
     if mode == "usage":
@@ -1449,6 +2013,19 @@ def main():
     if mode == "update":
         p.add_argument("--check", action="store_true", help="只检查是否有新版本，不覆盖文件")
         p.add_argument("--force", action="store_true", help="即使版本相同也重新拉取覆盖技能文件")
+    if mode == "mcp":
+        p.add_argument("--transport", choices=("stdio", "http"), default="stdio", help="MCP 传输层：stdio（默认）或 http")
+        p.add_argument("--host", default="127.0.0.1")
+        p.add_argument("--port", type=int, default=18422)
+        p.add_argument("--token", default="")
+        p.add_argument("--allow-remote", action="store_true")
+    if mode == "serve":
+        p.add_argument("--host", default="127.0.0.1")
+        p.add_argument("--port", type=int, default=18421)
+        p.add_argument("--token", default="")
+        p.add_argument("--allow-remote", action="store_true")
+    if mode == "init-config":
+        p.add_argument("target", nargs="?", default="all", help="all / antigravity / claude / codex / gemini / deepseek / minimax / kimi / qwen / openai / ollama")
     if mode == "run":
         p.add_argument("--send-picture", action="store_true", help="把窗口画面发给模型看图标，识别到的个人信息先涂黑（仅在用户明确同意后）"); p.add_argument("task"); p.add_argument("--model"); p.add_argument("--turns", type=int, default=20)
         p.add_argument("--tier", choices=("auto", "free", "paid"), default="auto", help="路由层级：auto 自动分流 / free 仅免费层 / paid 仅付费层")
@@ -1457,7 +2034,7 @@ def main():
         p.add_argument("--tier", choices=("auto", "free", "paid"), default="auto", help="路由层级：auto 自动分流 / free 仅免费层 / paid 仅付费层")
         p.add_argument("--turns", type=int, default=30, help="最多执行多少轮观察-操作循环")
         p.add_argument("--size", type=int, default=960, help="发给视觉模型的画面最长边")
-        p.add_argument("--interval", type=float, default=0.15, help="每轮之间暂停秒数")
+        p.add_argument("--interval", type=float, default=0.15, help="每轮之间暂停秒数（自适应动态调节）")
         p.add_argument("--no-grid", action="store_true", help="不在画面上画 0..1000 坐标网格")
     if mode == "watch":
         p.add_argument("task", help="想从视频里知道什么"); p.add_argument("file", nargs="?", default="", help="视频文件；不给时用 --app 看一个窗口"); p.add_argument("--model")
@@ -1466,7 +2043,9 @@ def main():
         p.add_argument("--subtitles", help="字幕文件（.srt 或 .vtt）；同名字幕会自动使用"); p.add_argument("--save", help="把时间线存成文件"); p.add_argument("--notes", help="用以前存的时间线回答，不再看视频")
         p.add_argument("--minutes", type=float, default=10, help="看窗口多少分钟"); p.add_argument("--every", type=float, default=2, help="看窗口时每几秒看一眼")
     if mode == "do": p.add_argument("steps", help="JSON 数组，或 - 从标准输入读，或 @文件")
-    if mode != "usage" and mode != "update" and mode != "steer":
+    if mode in ("do", "run", "play"):
+        p.add_argument("--background", action="store_true", default=None, help="后台零抢鼠标模式（Windows PostMessage，不移动物理鼠标）")
+    if mode not in ("usage", "update", "steer", "mcp", "serve", "init-config"):
         p.add_argument("--app", required=mode in ("look", "do", "play"), help="从哪个应用开始"); p.add_argument("--dry-run", action="store_true", help="只看打算做什么，不执行")
         p.add_argument("--find", default="", help="look 时只列包含这个词的元素")
         p.add_argument("--allow", action="append", default=[], metavar="文字", help="放行包含这段文字的敏感步骤（仅在用户明确同意后；每个只放行一步）")
@@ -1480,10 +2059,16 @@ def main():
     if mode == "stop": os.makedirs(HOME, exist_ok=True); open(HALT, "w").close(); print("已通知正在运行的 Halcyon 停止。"); return
     a = p.parse_args(argv); a._mode = mode; t0 = time.time(); h, code, msg = None, 1, ""
     try:
+        if mode == "mcp":
+            if a.transport == "http": serve_http(a.host, a.port, a.token or None, a.allow_remote)
+            else: mcp_stdio_serve()
+            return
+        if mode == "serve":
+            serve_http(a.host, a.port, a.token or None, a.allow_remote); return
+        if mode == "init-config":
+            init_config_cmd(a.target); return
         if mode == "steer":
-            os.makedirs(HOME, exist_ok=True)
-            with open(STEER, "a", encoding="utf-8") as f: f.write(json.dumps({"t": time.time(), "text": a.text}, ensure_ascii=False) + "\n")
-            print("✅ 已发送实时引导指令。"); return
+            append_steer(a.text); print("✅ 已发送实时引导指令。"); return
         if mode == "usage": usage_cmd(a.json); return
         if mode == "update":
             if a.check:

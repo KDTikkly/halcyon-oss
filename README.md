@@ -1,28 +1,56 @@
+<p align="center">
+  <img src="assets/logo.png" width="128" height="128" alt="Halcyon anime kingfisher logo" />
+</p>
+
 # Halcyon · 翠鸟
 
-给 Google Antigravity 用的技能：读界面文字来操作 Mac 和 Windows 应用。
+给 Google Antigravity 与任意 AI Agent Harness 用的跨平台桌面操作插件：读界面文字（及可选局部 OCR / 视觉）来操作 Mac、Windows 应用、画布小游戏和长视频。
 
 ## 安装
 
 先下载：`git clone https://github.com/KDTikkly/halcyon-oss`，或点 Code → Download ZIP（解压后把文件夹改名为 `halcyon`）。
 
-然后把整个 `halcyon` 文件夹放到个人技能目录，所有项目都能用。
+### 方式一：作为 Antigravity Plugin 安装（推荐，v0.5.0）
+
+打包目录内置 `plugin.json`、`mcp_config.json`、`rules/AGENTS.md`、`skills/halcyon/SKILL.md` 与 `assets/logo.png`，一键开启技能 + MCP 工具 + 安全护栏：
 
 macOS：
 
 ```bash
-mkdir -p ~/.gemini/config/skills && cp -R halcyon ~/.gemini/config/skills/ && python3 ~/.gemini/config/skills/halcyon/scripts/halcyon.py setup
+mkdir -p ~/.gemini/config/plugins && cp -R halcyon ~/.gemini/config/plugins/ && python3 ~/.gemini/config/plugins/halcyon/scripts/halcyon.py setup
 ```
 
 Windows（PowerShell）：
 
 ```powershell
-New-Item -ItemType Directory -Force "$HOME\.gemini\config\skills" | Out-Null; Copy-Item -Recurse -Force halcyon "$HOME\.gemini\config\skills\"; py -3 "$HOME\.gemini\config\skills\halcyon\scripts\halcyon.py" setup
+New-Item -ItemType Directory -Force "$HOME\.gemini\config\plugins" | Out-Null; Copy-Item -Recurse -Force halcyon "$HOME\.gemini\config\plugins\"; py -3 "$HOME\.gemini\config\plugins\halcyon\scripts\halcyon.py" setup
 ```
 
-只给一个项目用时，放到项目里的 `.agents/skills/halcyon`。
+### 方式二：作为 Python 包安装（CLI / MCP / REST）
+
+```bash
+pip install .          # 或 uv tool install . / pipx install .
+halcyon setup
+halcyon mcp            # 启动标准 MCP stdio server
+halcyon serve          # 启动 127.0.0.1 OpenAI 兼容 REST + HTTP MCP Bridge
+halcyon init-config    # 生成各家模型与 Harness 的配置模板
+```
+
+### 方式三：独立技能目录（旧版兼容）
+
+放到 `~/.gemini/config/skills/halcyon`（或项目级 `.agents/skills/halcyon`）。
 
 然后在 Antigravity 里输入 `/halcyon 要做的事`，或直接描述任务。输入 `/halcyon` 或 `--halcyon` 可查看本月额度消耗面板（也可运行 `halcyon.py usage`）。
+
+### 接入其他 Harness 与国产/国际大模型（v0.5.0）
+
+- **MCP Server（零依赖）**：`halcyon.py mcp` 暴露 `halcyon_look`、`halcyon_do`、`halcyon_run`、`halcyon_play`、`halcyon_watch`、`halcyon_steer`、`halcyon_usage`、`halcyon_stop`，兼容 Claude Code、Codex、OpenAI Agents、LangGraph、CrewAI 与开源 Harness。
+- **REST Bridge（零依赖）**：`halcyon.py serve --port 18421` 仅绑定本机 `127.0.0.1`，随机 Bearer token 写入 `~/.halcyon/server.token`，提供 `/v1/tools`、`/v1/execute`、`/v1/frame`、`/v1/usage`、`/v1/steer`、`/v1/stop`、`/mcp`。
+- **开箱即用 Preset**：支持 `gemini`、`deepseek`、`minimax`、`kimi`、`qwen`、`openai`、`anthropic`、`ollama`，只需设 `{"preset": "deepseek"}` 与环境变量（见 `references/models.md`）。
+
+### 插件市场上架就绪（v0.5.0）
+
+仓库已按 [Antigravity Build Plugins](https://antigravity.google/docs/build-plugins) 规范包含 `plugin.json`（含官方 `$schema`）、`assets/logo.png`（512×512 透明底二次元翠鸟徽标）、`mcp_config.json`、`rules/AGENTS.md` 与 `skills/halcyon/SKILL.md`，可通过 `agy plugin validate --strict .` 本地校验并提交官方合作伙伴表单。
 
 ## 需要什么
 
@@ -57,6 +85,7 @@ New-Item -ItemType Directory -Force "$HOME\.gemini\config\skills" | Out-Null; Co
 
 - 微信和企业微信（会封号），没有放行参数。
 - 听视频里的声音；没有字幕时只看画面。
+- **后台零抢鼠标模式（v0.5.0，Windows `--background`）**：对 Win32/WPF/Canvas 等支持消息驱动的窗口优先走 `PostMessage`（`WM_MOUSEMOVE` / `WM_LBUTTONDOWN` / `WM_LBUTTONUP` / `WM_KEYDOWN` / `WM_KEYUP`），完全不移动物理鼠标指针也不抢前台焦点；抓帧走 `PrintWindow`。若连续 2 轮画面变化 `< 0.5`，自动提示切换回前台归位光标 + `User Wins` 模式。
 - **游戏模式与 Skydive 策略（v0.4.0，`play` / `steer`）**：对齐 Skydive 实时视觉协作策略——支持 **User Wins** 即时让权（移动鼠标/按 `Esc` 立刻释放按键并退出，退出码 `8`）、上一帧/当前帧双帧对比、青色操作轨迹标记、坐标日志与低变化自动纠偏、`halcyon.py steer` 实时改向，以及默认 `"policy": "skydive"` 动作级拦截（可切 `"strict"`）。反作弊游戏（EasyAntiCheat、BattlEye、HoYoKProtect、ACE、Vanguard 等）与微信仍保持硬拦截不发任何输入。
 - **强制更新弹窗与自动更新（v0.3.1，`update`）**：默认开启 `require_latest: true`，运行发现 GitHub Releases 有新版本时会弹出置顶“立即更新 / 退出”对话框（选退出或无界面环境会以退出码 `4` 自动退出）；设 `"auto_update": true` 可自动升级，设 `"require_latest": false` 或 `HALCYON_NO_UPDATE_CHECK=1` 可暂缓提示（仍受 `min_version` 约束）。不会覆盖本地 `config.json` 与 `usage.json`。
 - 密码框、验证码、支付信息。

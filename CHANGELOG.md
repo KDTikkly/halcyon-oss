@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.5.0 (2026-12-30)
+
+### Added & Changed
+- **Antigravity Plugin 打包与二次元翠鸟 Logo（上架就绪）**：
+  - 新增规范 `plugin.json`（含官方 `$schema`）、`assets/logo.png`（512×512 透明底二次元翠鸟徽标，适配浅色/深色主题）、`mcp_config.json`、`scripts/mcp-launcher.mjs`（跨平台零依赖 Node 启动器）、`rules/AGENTS.md`（常驻安全护栏）与 `skills/halcyon/SKILL.md`。
+- **通用标准接口（适配任意模型与 Agent Harness）**：
+  - 新增零依赖 **MCP Server**（`halcyon.py mcp [--transport stdio|http]`），暴露 `halcyon_look`、`halcyon_do`、`halcyon_run`、`halcyon_play`、`halcyon_watch`、`halcyon_steer`、`halcyon_usage`、`halcyon_stop`。
+  - 新增仅绑定 `127.0.0.1` 的 **OpenAI-Compatible REST Bridge**（`halcyon.py serve --port 18421`，Bearer token 存 `~/.halcyon/server.token`），提供 `/health`、`/v1/tools`、`/v1/execute`、`/v1/frame`、`/v1/usage`、`/v1/steer`、`/v1/stop`、`/mcp`。
+  - 新增 8 家内置模型 **Preset**（`gemini`、`deepseek`、`minimax`、`kimi`、`qwen`、`openai`、`anthropic`、`ollama`）、价格表扩展、`tool_choice` 字符串兼容修复与 `halcyon.py init-config`。
+  - 新增 `pyproject.toml` 与 `scripts/__init__.py`，支持标准 Python 包安装（`halcyon` CLI 命令）。
+- **Windows 后台零抢鼠标模式（`--background`）**：
+  - `HalcyonWin.cs` 新增 Win32 `PostMessage` 后台点击、拖拽、移动、单键与持续按键通道，以及纯 `PrintWindow` 非抢焦点抓帧（保留 `Guard()`、`Fair()` 反作弊与 `Esc` 让权）。
+  - `Player.play()` 在后台模式下不再因用户移动鼠标而退出，并增加连续 2 轮 `change < 0.5` 自动降级提示与自适应抓帧间隔。
+- **测试与 CI**：新增 `tests/test_universal.py`（覆盖 Preset、MCP JSON-RPC、REST Bridge、后台模式与 Plugin 规范校验），并加入 Windows / macOS 双端 CI。
+
 ## v0.4.0 (2026-12-30)
 
 ### Added & Changed

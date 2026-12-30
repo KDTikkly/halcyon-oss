@@ -64,3 +64,11 @@ All game inputs enforce `Fair()` (anti-cheat check), `Guard()`, and **User Wins*
 | move_rel | dx, dy, steps=8, ms=80 | sends relative `MOUSEEVENTF_MOVE` deltas (camera/aim control) |
 | hold | text, ms=300, scan=true | holds one or more `+`-joined keys (e.g. `"d"`, `"shift+w"`) using hardware ScanCodes (`KEYEVENTF_SCANCODE`), releasing cleanly in `finally` |
 | key | text, scan=false | existing `key` op now accepts optional `scan: true` for games that ignore virtual keys |
+
+## Zero-Cursor-Steal Background Mode (v0.5.0, Windows)
+
+Passing `"bg": true` to `click_xy`, `drag`, `move`, `key`, or `hold` routes input through Win32 `PostMessage` (`WM_MOUSEMOVE`, `WM_LBUTTONDOWN`/`UP`/`DBLCLK`, `WM_KEYDOWN`/`UP`) without moving the physical cursor or calling `ToFront()`.
+
+- `Guard()` (WeChat/admin checks), `Fair()` (anti-cheat checks), `PasswordFocused()`, and `Esc` abort (`user_wins`) remain enforced.
+- `frame` with `"fast": false` captures strictly via `PrintWindow` (never focuses the target window).
+- Applications using Raw Input / DirectInput may ignore background messages; callers detect `change < 0.5` and advise switching to foreground cursor-restore + `User Wins` mode.

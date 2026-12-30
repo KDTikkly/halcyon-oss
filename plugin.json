@@ -1,0 +1,30 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "halcyon",
+  "displayName": "Halcyon",
+  "version": "0.5.0",
+  "description": "Operate macOS and Windows desktop apps, canvas games, and long videos via accessibility text, local OCR, MCP tools, and dual-key budget routing.",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "Check Halcyon setup status and show this month's quota usage panel",
+    "Inspect the active desktop window with Halcyon in read-only mode",
+    "Summarize key moments and timestamps from a local video file"
+  ],
+  "author": {
+    "name": "KDTikkly",
+    "url": "https://github.com/KDTikkly"
+  },
+  "homepage": "https://github.com/KDTikkly/halcyon-oss",
+  "repository": "https://github.com/KDTikkly/halcyon-oss",
+  "license": "MIT",
+  "keywords": [
+    "desktop",
+    "automation",
+    "gui",
+    "mcp",
+    "vision",
+    "ocr",
+    "windows",
+    "macos"
+  ]
+}

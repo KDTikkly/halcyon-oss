@@ -69,6 +69,9 @@ static class Win32 {
   [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint count, INPUT[] inputs, int size);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr hwnd, ref POINT lpPoint);
+  [DllImport("user32.dll")] public static extern IntPtr ChildWindowFromPointEx(IntPtr hwndParent, POINT pt, uint flags);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out RECT rect);
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern short VkKeyScan(char c);
@@ -953,6 +956,175 @@ static class Halcyon {
     if (Banned(owner)) throw new Oops(NeverMsg);
     return at;
   }
+  // ---------- zero-cursor-steal background input (v0.5.0) ----------
+  static bool EscPressed() { return (Win32.GetAsyncKeyState(0x1B) & 0x8000) != 0; }
+  static IntPtr MakeLParam(int x, int y) { return new IntPtr(((y & 0xFFFF) << 16) | (x & 0xFFFF)); }
+  static IntPtr KeyLParam(int vk, bool up, bool prevDown) {
+    uint scan = Win32.MapVirtualKey((uint)vk, 0) & 0xFFu;
+    bool extended = (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5B;
+    uint lp = 1u | (scan << 16) | (extended ? (1u << 24) : 0u);
+    if (prevDown || up) lp |= (1u << 30);
+    if (up) lp |= (1u << 31);
+    return new IntPtr(unchecked((int)lp));
+  }
+  static void ResolveBgPoint(double x, double y, bool norm, out IntPtr targetH, out int cx, out int cy, out Win32.POINT screenPt) {
+    List<Win> ws = Guard();
+    Fair();
+    Win front = FrontWindow(ws);
+    IntPtr winH = front.H;
+    Win32.RECT box = Visible(winH);
+    int w = box.Right - box.Left, ht = box.Bottom - box.Top;
+    if (w <= 1 || ht <= 1) throw new Oops(NoCaptureMsg);
+    int lx = norm ? (int)Math.Round(Math.Max(0.0, Math.Min(1000.0, x)) / 1000.0 * Math.Max(0, w - 1)) : Range((int)Math.Round(x), 0, w - 1);
+    int ly = norm ? (int)Math.Round(Math.Max(0.0, Math.Min(1000.0, y)) / 1000.0 * Math.Max(0, ht - 1)) : Range((int)Math.Round(y), 0, ht - 1);
+    screenPt = new Win32.POINT();
+    screenPt.X = box.Left + lx;
+    screenPt.Y = box.Top + ly;
+    Win32.POINT cpt = screenPt;
+    Win32.ScreenToClient(winH, ref cpt);
+    IntPtr child = Win32.ChildWindowFromPointEx(winH, cpt, 3u); // CWP_SKIPINVISIBLE | CWP_SKIPDISABLED
+    if (child != IntPtr.Zero && child != winH) {
+      Proc owner = ProcOf(RealPid(child, ClassOf(child)));
+      if (Banned(owner)) throw new Oops(NeverMsg);
+      if (app.Pids.Contains(owner.Pid) || (owner.Path.Length > 0 && app.Exes.Contains(owner.Path))) {
+        Win32.POINT childPt = screenPt;
+        if (Win32.ScreenToClient(child, ref childPt)) {
+          targetH = child; cx = childPt.X; cy = childPt.Y;
+          return;
+        }
+      }
+    }
+    targetH = winH; cx = cpt.X; cy = cpt.Y;
+  }
+  static void BgMouseMsgs(string button, out uint downMsg, out uint upMsg, out uint dblMsg, out int wMask) {
+    string b = (button ?? "left").Trim().ToLowerInvariant();
+    if (b == "middle" || b == "mid") { downMsg = 0x0207u; upMsg = 0x0208u; dblMsg = 0x0209u; wMask = 0x0010; return; }
+    if (b == "right") { downMsg = 0x0204u; upMsg = 0x0205u; dblMsg = 0x0206u; wMask = 0x0002; return; }
+    downMsg = 0x0201u; upMsg = 0x0202u; dblMsg = 0x0203u; wMask = 0x0001;
+  }
+  static void BgClickXY(double x, double y, bool norm, int count, string button, int holdMs) {
+    if (EscPressed()) throw new Oops("user_wins");
+    IntPtr targetH; int cx, cy; Win32.POINT sp;
+    ResolveBgPoint(x, y, norm, out targetH, out cx, out cy, out sp);
+    uint downMsg, upMsg, dblMsg; int wMask;
+    BgMouseMsgs(button, out downMsg, out upMsg, out dblMsg, out wMask);
+    int n = Range(count, 1, 2);
+    int hold = Range(holdMs, 10, 2000);
+    IntPtr lp = MakeLParam(cx, cy);
+    Win32.PostMessage(targetH, 0x0200u, IntPtr.Zero, lp); // WM_MOUSEMOVE
+    Pause(15);
+    for (int i = 0; i < n; i++) {
+      if (EscPressed()) throw new Oops("user_wins");
+      Win32.PostMessage(targetH, i == 0 ? downMsg : dblMsg, new IntPtr(wMask), lp);
+      try { Pause(hold); }
+      finally { Win32.PostMessage(targetH, upMsg, IntPtr.Zero, lp); }
+      if (i + 1 < n) Pause(35);
+    }
+    Pause(20);
+  }
+  static void BgDragXY(double x1, double y1, double x2, double y2, bool norm, string button, int ms, int steps) {
+    if (EscPressed()) throw new Oops("user_wins");
+    IntPtr h1, h2; int x1c, y1c, x2c, y2c; Win32.POINT sp1, sp2;
+    ResolveBgPoint(x1, y1, norm, out h1, out x1c, out y1c, out sp1);
+    ResolveBgPoint(x2, y2, norm, out h2, out x2c, out y2c, out sp2);
+    if (h2 != h1) {
+      Win32.POINT endPt = sp2;
+      if (Win32.ScreenToClient(h1, ref endPt)) { x2c = endPt.X; y2c = endPt.Y; }
+    }
+    uint downMsg, upMsg, dblMsg; int wMask;
+    BgMouseMsgs(button, out downMsg, out upMsg, out dblMsg, out wMask);
+    int dur = Range(ms, 40, 5000);
+    int n = Range(steps, 4, 60);
+    int stepDelay = Math.Max(5, dur / n);
+    bool yielded = false;
+    IntPtr startLp = MakeLParam(x1c, y1c), endLp = MakeLParam(x2c, y2c), lastLp = startLp;
+    Win32.PostMessage(h1, 0x0200u, IntPtr.Zero, startLp);
+    Pause(20);
+    Win32.PostMessage(h1, downMsg, new IntPtr(wMask), startLp);
+    try {
+      Pause(20);
+      for (int i = 1; i <= n; i++) {
+        if (EscPressed()) { yielded = true; break; }
+        int mx = x1c + (int)Math.Round((double)(x2c - x1c) * i / n);
+        int my = y1c + (int)Math.Round((double)(y2c - y1c) * i / n);
+        lastLp = MakeLParam(mx, my);
+        Win32.PostMessage(h1, 0x0200u, new IntPtr(wMask), lastLp);
+        Pause(stepDelay);
+      }
+      Pause(20);
+    } finally {
+      Win32.PostMessage(h1, upMsg, IntPtr.Zero, yielded ? lastLp : endLp);
+    }
+    if (yielded) throw new Oops("user_wins");
+  }
+  static void BgMoveXY(double x, double y, bool norm) {
+    if (EscPressed()) throw new Oops("user_wins");
+    IntPtr targetH; int cx, cy; Win32.POINT sp;
+    ResolveBgPoint(x, y, norm, out targetH, out cx, out cy, out sp);
+    Win32.PostMessage(targetH, 0x0200u, IntPtr.Zero, MakeLParam(cx, cy));
+    Pause(10);
+  }
+  static void BgKeys(string text) {
+    List<Win> ws = Guard();
+    Fair();
+    if (EscPressed()) throw new Oops("user_wins");
+    Win front = FrontWindow(ws);
+    if (InFront() && PasswordFocused()) throw new Oops(SecretMsg);
+    string s = (text ?? "").Trim().ToLowerInvariant(), name;
+    if (s == "+" || s.EndsWith("++")) { name = "+"; s = s.Substring(0, s.Length - 1).TrimEnd('+'); }
+    else { int cut = s.LastIndexOf('+'); name = s.Substring(cut + 1).Trim(); s = cut < 0 ? "" : s.Substring(0, cut); }
+    List<int> mods = new List<int>();
+    foreach (string part in s.Split(new char[] { '+' }, StringSplitOptions.RemoveEmptyEntries)) {
+      int vk = ModVk(part.Trim());
+      if (vk == 0) throw new Oops("unknown key " + text);
+      if (!mods.Contains(vk)) mods.Add(vk);
+    }
+    int key = ParseKeyName(name, mods);
+    if (key == 0) throw new Oops("unknown key " + text);
+    try {
+      foreach (int m in mods) Win32.PostMessage(front.H, 0x0100u, new IntPtr(m), KeyLParam(m, false, false));
+      Win32.PostMessage(front.H, 0x0100u, new IntPtr(key), KeyLParam(key, false, false));
+      Pause(30);
+      Win32.PostMessage(front.H, 0x0101u, new IntPtr(key), KeyLParam(key, true, true));
+      Pause(30);
+    } finally {
+      for (int i = mods.Count - 1; i >= 0; i--) Win32.PostMessage(front.H, 0x0101u, new IntPtr(mods[i]), KeyLParam(mods[i], true, true));
+    }
+  }
+  static void BgHoldKeys(string text, int ms) {
+    List<Win> ws = Guard();
+    Fair();
+    if (EscPressed()) throw new Oops("user_wins");
+    Win front = FrontWindow(ws);
+    if (InFront() && PasswordFocused()) throw new Oops(SecretMsg);
+    string s = (text ?? "").Trim().ToLowerInvariant();
+    if (s.Length == 0) throw new Oops("no key given");
+    List<int> vks = new List<int>();
+    foreach (string raw in s.Split(new char[] { '+' }, StringSplitOptions.RemoveEmptyEntries)) {
+      string part = raw.Trim();
+      int vk = ModVk(part);
+      if (vk == 0) vk = ParseKeyName(part, vks);
+      if (vk == 0) throw new Oops("unknown key " + text);
+      if (!vks.Contains(vk)) vks.Add(vk);
+    }
+    if (vks.Count == 0) throw new Oops("unknown key " + text);
+    int hold = Range(ms, 20, 5000);
+    bool yielded = false;
+    try {
+      foreach (int vk in vks) Win32.PostMessage(front.H, 0x0100u, new IntPtr(vk), KeyLParam(vk, false, false));
+      Stopwatch clock = Stopwatch.StartNew();
+      while (clock.ElapsedMilliseconds < hold) {
+        if (EscPressed()) { yielded = true; break; }
+        long left = hold - clock.ElapsedMilliseconds;
+        Pause((int)Math.Min(40L, Math.Max(1L, left)));
+        if (clock.ElapsedMilliseconds < hold)
+          foreach (int vk in vks) Win32.PostMessage(front.H, 0x0100u, new IntPtr(vk), KeyLParam(vk, false, true));
+      }
+    } finally {
+      for (int i = vks.Count - 1; i >= 0; i--) Win32.PostMessage(front.H, 0x0101u, new IntPtr(vks[i]), KeyLParam(vks[i], true, true));
+    }
+    if (yielded) throw new Oops("user_wins");
+  }
   static void ClickXY(double x, double y, bool norm, int count, string button, int holdMs, bool restore) {
     Guard();
     CheckUserWins();
@@ -1733,7 +1905,7 @@ static class Halcyon {
   static J Frame(int most, int quality, bool grid, bool fast, J mark) {
     List<Win> ws = Guard();
     Win front;
-    try { front = FrontWindow(ws); } catch (Oops) { ToFront(); front = FrontWindow(Guard()); }
+    try { front = FrontWindow(ws); } catch (Oops) { if (!fast) throw; ToFront(); front = FrontWindow(Guard()); }
     if (fast && !InFront()) { try { ToFront(); } catch (Oops) { } }
     Shot s = fast ? CaptureFast(front.H) : Capture(front.H);
     int[] thumb = Thumb(s);
@@ -1958,11 +2130,26 @@ static class Halcyon {
       case "insert": r["done"] = Insert(NodeAt(Get(q, "n")), text); break;
       case "front": ToFront(); break;
       case "type": TypeText(text); r["out"] = "typed"; break;
-      case "key": Keys(text, Get(q, "scan") is bool && (bool)Get(q, "scan")); r["out"] = "pressed"; break;
-      case "hold": HoldKeys(text, Int(q, "ms", 300), !(Get(q, "scan") is bool) || (bool)Get(q, "scan")); r["out"] = "held"; break;
-      case "click_xy": ClickXY(Number(q, "x"), Number(q, "y"), !(Get(q, "norm") is bool) || (bool)Get(q, "norm"), Int(q, "count", 1), Get(q, "button") as string ?? "left", Int(q, "hold_ms", 30), Get(q, "restore") is bool && (bool)Get(q, "restore")); r["out"] = "clicked"; break;
-      case "drag": DragXY(Number(q, "x"), Number(q, "y"), Number(q, "x2"), Number(q, "y2"), !(Get(q, "norm") is bool) || (bool)Get(q, "norm"), Get(q, "button") as string ?? "left", Int(q, "ms", 250), Int(q, "steps", 16)); r["out"] = "dragged"; break;
-      case "move": MoveXY(Number(q, "x"), Number(q, "y"), !(Get(q, "norm") is bool) || (bool)Get(q, "norm")); r["out"] = "moved"; break;
+      case "key":
+        if (Get(q, "bg") is bool && (bool)Get(q, "bg")) { BgKeys(text); r["out"] = "pressed (bg)"; }
+        else { Keys(text, Get(q, "scan") is bool && (bool)Get(q, "scan")); r["out"] = "pressed"; }
+        break;
+      case "hold":
+        if (Get(q, "bg") is bool && (bool)Get(q, "bg")) { BgHoldKeys(text, Int(q, "ms", 300)); r["out"] = "held (bg)"; }
+        else { HoldKeys(text, Int(q, "ms", 300), !(Get(q, "scan") is bool) || (bool)Get(q, "scan")); r["out"] = "held"; }
+        break;
+      case "click_xy":
+        if (Get(q, "bg") is bool && (bool)Get(q, "bg")) { BgClickXY(Number(q, "x"), Number(q, "y"), !(Get(q, "norm") is bool) || (bool)Get(q, "norm"), Int(q, "count", 1), Get(q, "button") as string ?? "left", Int(q, "hold_ms", 30)); r["out"] = "clicked (bg)"; }
+        else { ClickXY(Number(q, "x"), Number(q, "y"), !(Get(q, "norm") is bool) || (bool)Get(q, "norm"), Int(q, "count", 1), Get(q, "button") as string ?? "left", Int(q, "hold_ms", 30), Get(q, "restore") is bool && (bool)Get(q, "restore")); r["out"] = "clicked"; }
+        break;
+      case "drag":
+        if (Get(q, "bg") is bool && (bool)Get(q, "bg")) { BgDragXY(Number(q, "x"), Number(q, "y"), Number(q, "x2"), Number(q, "y2"), !(Get(q, "norm") is bool) || (bool)Get(q, "norm"), Get(q, "button") as string ?? "left", Int(q, "ms", 250), Int(q, "steps", 16)); r["out"] = "dragged (bg)"; }
+        else { DragXY(Number(q, "x"), Number(q, "y"), Number(q, "x2"), Number(q, "y2"), !(Get(q, "norm") is bool) || (bool)Get(q, "norm"), Get(q, "button") as string ?? "left", Int(q, "ms", 250), Int(q, "steps", 16)); r["out"] = "dragged"; }
+        break;
+      case "move":
+        if (Get(q, "bg") is bool && (bool)Get(q, "bg")) { BgMoveXY(Number(q, "x"), Number(q, "y"), !(Get(q, "norm") is bool) || (bool)Get(q, "norm")); r["out"] = "moved (bg)"; }
+        else { MoveXY(Number(q, "x"), Number(q, "y"), !(Get(q, "norm") is bool) || (bool)Get(q, "norm")); r["out"] = "moved"; }
+        break;
       case "move_rel": MoveRel(Int(q, "dx", 0), Int(q, "dy", 0), Int(q, "steps", 8), Int(q, "ms", 80)); r["out"] = "moved"; break;
       case "user_active": r["active"] = UserWins(); break;
       case "frame": Merge(r, Frame(Int(q, "max", 960), Int(q, "quality", 75), !(Get(q, "grid") is bool) || (bool)Get(q, "grid"), !(Get(q, "fast") is bool) || (bool)Get(q, "fast"), Get(q, "mark") as J)); break;

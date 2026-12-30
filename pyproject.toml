@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "halcyon-oss"
+version = "0.5.0"
+description = "Operate macOS and Windows desktop apps, canvas games, and long videos via accessibility text, local OCR, MCP, and REST."
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+authors = [{ name = "KDTikkly" }]
+keywords = ["desktop", "automation", "gui", "mcp", "ocr", "vision", "accessibility"]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/KDTikkly/halcyon-oss"
+Repository = "https://github.com/KDTikkly/halcyon-oss"
+
+[project.scripts]
+halcyon = "halcyon.halcyon:main"
+
+[tool.setuptools]
+package-dir = { "halcyon" = "scripts" }
+packages = ["halcyon"]
+
+[tool.setuptools.package-data]
+halcyon = [
+    "PROTOCOL.md",
+    "mcp-launcher.mjs",
+    "win/HalcyonWin.cs",
+    "mac/HalcyonMac.swift",
+    "mac/halcyon-mac",
+]

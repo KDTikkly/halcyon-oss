@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "halcyon",
   "displayName": "Halcyon",
-  "version": "0.5.0",
-  "description": "Operate macOS and Windows desktop apps, canvas games, and long videos via accessibility text, local OCR, MCP tools, and dual-key budget routing.",
+  "version": "0.5.1",
+  "description": "Operate macOS and Windows desktop apps, canvas/single-player games (virtual mouse & ViGEmBus gamepad), and long videos via MCP, REST, and live quota dashboard.",
   "logo": "assets/logo.png",
   "suggestedPrompts": [
     "Check Halcyon setup status and show this month's quota usage panel",

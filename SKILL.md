@@ -2,9 +2,9 @@
 name: halcyon
 description: Operates desktop apps on macOS and Windows by reading interface text, plays non-anti-cheat canvas games, and answers questions about long video files. Exposes both bundled MCP tools (halcyon_look, halcyon_do, halcyon_run, halcyon_play, halcyon_watch, halcyon_steer, halcyon_usage, halcyon_stop) and CLI fallbacks. Use when the user asks to do something inside a desktop app, says 操作电脑、点一下、打开应用、填表、看看界面上写了什么、看视频、总结视频, or invokes /halcyon or --halcyon for quota usage. Don't use for web pages the built-in browser can handle or for WeChat.
 ---
-# Halcyon（翠鸟）v0.5.0
+# Halcyon（翠鸟）v0.5.1
 
-读界面文字来操作 Mac 和 Windows 应用，并支持 **MCP / OpenAI-Compatible REST 通用接口**、**多模型 Preset（DeepSeek / MiniMax / Kimi / Qwen / Gemini / OpenAI / Anthropic / Ollama）** 与 **Windows 后台零抢鼠标模式（`--background`）**。
+读界面文字来操作 Mac 和 Windows 应用，默认使用**虚拟外设通道（`virtual` / `gamepad`，绝不抢物理鼠标）**、**放宽热键停止策略（`Ctrl+Shift+F12` / `Pause`）**，并内置 **MCP / REST 通用接口**与 **实时额度看板（`dashboard`）**。
 
 脚本路径是本文件夹里的 `scripts/halcyon.py`（下面写作 `HALCYON`）：
 - macOS：`python3 "<本文件夹>/scripts/halcyon.py"`

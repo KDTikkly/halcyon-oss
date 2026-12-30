@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "halcyon-oss"
-version = "0.5.0"
+version = "0.5.1"
 description = "Operate macOS and Windows desktop apps, canvas games, and long videos via accessibility text, local OCR, MCP, and REST."
 readme = "README.md"
 requires-python = ">=3.8"

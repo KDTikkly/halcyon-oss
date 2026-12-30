@@ -3,7 +3,7 @@
 A cheap model chooses the steps (run), or the calling agent does (look, do). Python 3.8+, no packages."""
 import argparse, base64, concurrent.futures, contextlib, hashlib, hmac, http.server, io, json, os, queue, re, secrets, shutil, subprocess, sys, threading, time, types, unicodedata, urllib.error, urllib.parse, urllib.request, zipfile
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 REPO = "KDTikkly/halcyon-oss"
 WIN, HERE = sys.platform == "win32", os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~/.halcyon"); BIN, CONFIG = os.path.join(HOME, "bin"), os.environ.get("HALCYON_CONFIG") or os.path.join(HOME, "config.json")
@@ -94,7 +94,7 @@ TOOL = {"name": "act", "description": "Run steps in order.", "input_schema": {"t
         "text": {"type": "string", "description": "app name for open; address for url; value for set, type; keys such as cmd+s for key; path such as File > Save for menu; up or down for scroll; words for find; facts for note; result for done; question for ask"},
         "expect": {"type": "string", "description": "only for done after other steps: text that proves success"},
         "risky": {"type": "boolean"}}}}}}}
-GAME_DO = ("click_xy", "drag", "move", "move_rel", "hold", "wait_ms")
+GAME_DO = ("click_xy", "drag", "move", "move_rel", "hold", "wait_ms", "pad_btn", "pad_stick", "pad_trigger")
 DO = list(TOOL["input_schema"]["properties"]["steps"]["items"]["properties"]["do"]["enum"]) + list(GAME_DO)
 ON = ("press", "double", "context", "set")  # steps that need an element
 GAME_SYSTEM = """You play or test a {OS} desktop game/canvas app using Skydive-style live vision feedback: compare the previous and current frames, inspect the cyan marker showing where your last click/drag landed, adjust coordinates precisely, and call the act tool.
@@ -106,8 +106,12 @@ The screenshot has a 0..1000 coordinate grid: (0,0) is the top-left corner of th
   - {"do":"move","x":500,"y":500} or {"do":"move_rel","dx":120,"dy":0,"ms":100} (aim/camera turn)
   - {"do":"hold","text":"d","ms":700} (holds hardware ScanCode key(s), e.g. w, a, s, d, space, right, shift+w)
   - {"do":"key","text":"enter"} (single tap using ScanCode)
+  - {"do":"pad_btn","text":"a","ms":120} (virtual Xbox 360 buttons: a, b, x, y, lb, rb, start, back, up, down, left, right, ls, rs, or combos like lb+a)
+  - {"do":"pad_stick","stick":"left","x":0.0,"y":1.0,"ms":600} (virtual Xbox 360 left/right analog stick, x/y in -1.0..1.0)
+  - {"do":"pad_trigger","stick":"right","value":1.0,"ms":250} (virtual Xbox 360 left/right trigger, value in 0.0..1.0)
   - {"do":"wait_ms","ms":250} (pause briefly to observe result)
   - {"do":"note","text":"..."} (keep brief progress facts across turns)
+- When [INPUT MODE: gamepad] is shown, prefer pad_btn / pad_stick / pad_trigger instead of mouse clicks.
 - Carefully inspect the cyan crosshair/line on the current frame: if a drag missed the object center or target box, adjust (x,y) or (x2,y2) directly onto the actual centers visible on the grid.
 - If a [LIVE USER STEER] note appears, adapt your strategy immediately on this turn.
 - Do NOT click store, top-up, payment, login, password, delete, send, publish, or account controls; call ask or set risky=true instead.
@@ -115,9 +119,10 @@ The screenshot has a 0..1000 coordinate grid: (0,0) is the top-left corner of th
 - When all goals are visibly achieved on screen, call {"do":"done","text":"..."} in the user's language. If blocked or unsure, call {"do":"ask","text":"..."}.""".replace("{OS}", "Windows" if WIN else "Mac")
 GAME_TOOL = {"name": "act", "description": "Run game control steps in order.", "input_schema": {"type": "object", "required": ["steps"], "properties": {"steps": {
     "type": "array", "items": {"type": "object", "required": ["do"], "properties": {
-        "do": {"type": "string", "enum": ["click_xy", "drag", "move", "move_rel", "hold", "key", "wait_ms", "note", "done", "ask"]},
+        "do": {"type": "string", "enum": ["click_xy", "drag", "move", "move_rel", "hold", "key", "pad_btn", "pad_stick", "pad_trigger", "wait_ms", "note", "done", "ask"]},
         "x": {"type": "number"}, "y": {"type": "number"}, "x2": {"type": "number"}, "y2": {"type": "number"},
         "dx": {"type": "integer"}, "dy": {"type": "integer"},
+        "stick": {"type": "string", "enum": ["left", "right"]}, "value": {"type": "number"},
         "button": {"type": "string"}, "count": {"type": "integer"},
         "ms": {"type": "integer"}, "steps": {"type": "integer"},
         "text": {"type": "string"}, "risky": {"type": "boolean"}}}}}}}
@@ -412,13 +417,118 @@ def interception_policy(api=None):
     return p if p in ("skydive", "strict") else "skydive"
 
 
-def use_background(a, api=None):
-    if not WIN: return False
-    req = getattr(a, "background", None)
-    if req is True: return True
-    if req is False: return False
+def stop_policy_of(a=None):
+    v = getattr(a, "stop_policy", None) if a is not None else None
+    if v in ("hotkey", "strict"): return v
     c = load(CONFIG)
-    return bool(isinstance(c, dict) and c.get("background") is True)
+    cv = str(c.get("stop_policy") or "").strip().lower() if isinstance(c, dict) else ""
+    return cv if cv in ("hotkey", "strict") else "hotkey"
+
+
+def input_mode_of(a=None, mode=None):
+    if a is not None and getattr(a, "gamepad", False): return "gamepad"
+    req = getattr(a, "input_mode", None) if a is not None else None
+    if req in ("virtual", "gamepad", "physical"): return req
+    bg_flag = getattr(a, "background", None) if a is not None else None
+    if bg_flag is True: return "virtual"
+    if bg_flag is False: return "physical"
+    c = load(CONFIG)
+    if isinstance(c, dict) and str(c.get("input_mode") or "").lower() in ("virtual", "gamepad", "physical"):
+        return str(c["input_mode"]).lower()
+    if WIN and (mode or getattr(a, "_mode", "")) == "play":
+        return "virtual"
+    if WIN and isinstance(c, dict) and c.get("background") is True:
+        return "virtual"
+    return "physical"
+
+
+def use_background(a, api=None):
+    return WIN and input_mode_of(a, getattr(a, "_mode", None)) == "virtual"
+
+
+def vgamepad_available():
+    if not WIN: return False
+    try:
+        import vgamepad  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+class VirtualPad:
+    """Optional ViGEmBus virtual Xbox 360 gamepad wrapper (requires vgamepad + ViGEmBus driver)."""
+    def __init__(self):
+        try:
+            import vgamepad as vg
+        except Exception as e:
+            raise Stop(2, f"未检测到虚拟手柄客户端（vgamepad / ViGEmBus）：{e}。请先安装 ViGEmBus 并运行 pip install vgamepad，或改用 --input virtual。")
+        self.vg = vg
+        self.pad = vg.VX360Gamepad()
+        self.btns = {
+            "a": vg.XUSB_BUTTON.XUSB_GAMEPAD_A,
+            "b": vg.XUSB_BUTTON.XUSB_GAMEPAD_B,
+            "x": vg.XUSB_BUTTON.XUSB_GAMEPAD_X,
+            "y": vg.XUSB_BUTTON.XUSB_GAMEPAD_Y,
+            "lb": vg.XUSB_BUTTON.XUSB_GAMEPAD_LEFT_SHOULDER,
+            "rb": vg.XUSB_BUTTON.XUSB_GAMEPAD_RIGHT_SHOULDER,
+            "back": vg.XUSB_BUTTON.XUSB_GAMEPAD_BACK,
+            "start": vg.XUSB_BUTTON.XUSB_GAMEPAD_START,
+            "guide": vg.XUSB_BUTTON.XUSB_GAMEPAD_GUIDE,
+            "ls": vg.XUSB_BUTTON.XUSB_GAMEPAD_LEFT_THUMB,
+            "rs": vg.XUSB_BUTTON.XUSB_GAMEPAD_RIGHT_THUMB,
+            "up": vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_UP,
+            "down": vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_DOWN,
+            "left": vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_LEFT,
+            "right": vg.XUSB_BUTTON.XUSB_GAMEPAD_DPAD_RIGHT,
+        }
+        time.sleep(0.15)  # allow Windows XInput to enumerate virtual controller
+
+    def press_btn(self, text, ms=120):
+        parts = [p.strip().lower() for p in str(text or "").split("+") if p.strip()]
+        if not parts: return False, "no button given"
+        bad = [p for p in parts if p not in self.btns]
+        if bad: return False, f"unknown gamepad button: {','.join(bad)}"
+        dur = max(20, min(5000, int(ms or 120))) / 1000.0
+        try:
+            for p in parts: self.pad.press_button(button=self.btns[p])
+            self.pad.update()
+            time.sleep(dur)
+        finally:
+            for p in parts: self.pad.release_button(button=self.btns[p])
+            self.pad.update()
+        return True, f"pad_btn {text} (virtual)"
+
+    def move_stick(self, stick="left", x=0.0, y=0.0, ms=400):
+        fx, fy = max(-1.0, min(1.0, float(x or 0.0))), max(-1.0, min(1.0, float(y or 0.0)))
+        dur = max(20, min(5000, int(ms or 400))) / 1000.0
+        fn = self.pad.right_joystick_float if str(stick).lower() == "right" else self.pad.left_joystick_float
+        try:
+            fn(x_value_float=fx, y_value_float=fy)
+            self.pad.update()
+            time.sleep(dur)
+        finally:
+            fn(x_value_float=0.0, y_value_float=0.0)
+            self.pad.update()
+        return True, f"pad_stick {stick} ({fx:.2f},{fy:.2f}) (virtual)"
+
+    def pull_trigger(self, stick="right", value=1.0, ms=250):
+        val = max(0.0, min(1.0, float(value if value is not None else 1.0)))
+        dur = max(20, min(5000, int(ms or 250))) / 1000.0
+        fn = self.pad.left_trigger_float if str(stick).lower() == "left" else self.pad.right_trigger_float
+        try:
+            fn(value_float=val)
+            self.pad.update()
+            time.sleep(dur)
+        finally:
+            fn(value_float=0.0)
+            self.pad.update()
+        return True, f"pad_trigger {stick} {val:.2f} (virtual)"
+
+    def close(self):
+        try:
+            self.pad.reset(); self.pad.update()
+        except Exception:
+            pass
 
 
 def append_steer(text):
@@ -451,6 +561,9 @@ def format_game_step(s):
     if do == "move": return f"({s.get('x', 0)},{s.get('y', 0)})"
     if do == "move_rel": return f"({s.get('dx', 0)},{s.get('dy', 0)}) {s.get('ms', 80)}ms"
     if do == "hold": return f"{s.get('text', '')!r} {s.get('ms', 300)}ms"
+    if do == "pad_btn": return f"{s.get('text', '')!r} {s.get('ms', 120)}ms"
+    if do == "pad_stick": return f"{s.get('stick', 'left')} ({s.get('x', 0)},{s.get('y', 0)}) {s.get('ms', 400)}ms"
+    if do == "pad_trigger": return f"{s.get('stick', 'right')} {s.get('value', 1.0)} {s.get('ms', 250)}ms"
     if do == "wait_ms": return f"{s.get('ms', 200)}ms"
     return str(s.get("text") or "")[:300]
 
@@ -667,12 +780,17 @@ class Halcyon:
         self.spots, self.first, self.seeing, self.blind = [], 0, a.see, ""
         self.log, self.elems, self.labels, self.menus, self.find = [], [], [], [], ""
         self.dirty, self.calls, self.tokens, self.t_model, self.saved, self.cost = False, 0, 0, 0.0, None, 0.0
-        self.bg = use_background(a, api)
+        self.stop_policy = stop_policy_of(a)
+        self.input_mode = input_mode_of(a, getattr(a, "_mode", None))
+        self.bg = WIN and self.input_mode == "virtual"
+        self.pad = None
         self.chain = build_chain(a, api)
         self.down = {m: t for m, t in load(STATE).get("down", {}).items() if time.time() - t < 300}
         self.model = next((m for m in self.chain if m not in self.down), self.chain[0]) if self.chain else ""
         self.ax = Helper([helper_path()])
         if not self.ax.ask({"op": "trusted"}).get("trusted"): raise Stop(2, "没有辅助功能权限：系统设置 → 隐私与安全性 → 辅助功能，打开运行 Halcyon 的应用（例如 Antigravity），再重试。")
+        try: self.ax.ask({"op": "set_policy", "stop_policy": self.stop_policy}, 5)
+        except Exception: pass
 
     # ---- apps ----
     def open(self, name, url=None):
@@ -974,6 +1092,22 @@ class Halcyon:
                 raise Stop(3, f"需要确认：严格策略下游戏直接输入不允许用于「{self.name}」。")
             if do == "wait_ms":
                 time.sleep(max(10, min(5000, int(s.get("ms") or 200))) / 1000.0); self.dirty = True; return True, "waited"
+            if do in ("pad_btn", "pad_stick", "pad_trigger"):
+                if s.get("risky") is True: self.confirm("模型标记为敏感操作", f"{self.name} · {do}", do, s)
+                if self.a.dry_run: return True, "dry run, not executed"
+                fc = self.ax.ask({"op": "fair"}, 10)
+                if not fc.get("ok"):
+                    msg = str(fc.get("out") or "")
+                    if "anti-cheat" in msg.lower(): raise Stop(2, "检测到反作弊保护，Halcyon 禁止向该游戏发送任何自动化输入（保护账号安全）。")
+                    if "never be automated" in msg.lower(): raise Stop(2, BAN)
+                    return False, msg
+                ua = self.ax.ask({"op": "user_active"}, 5)
+                if ua.get("ok") and ua.get("active"): raise Stop(8, "收到紧急停止热键（Ctrl+Shift+F12 / Pause），已立即释放虚拟手柄并停止。")
+                if self.pad is None: self.pad = VirtualPad()
+                self.dirty = True
+                if do == "pad_btn": return self.pad.press_btn(text, s.get("ms") or 120)
+                if do == "pad_stick": return self.pad.move_stick(s.get("stick") or "left", s.get("x") or 0.0, s.get("y") or 0.0, s.get("ms") or 400)
+                return self.pad.pull_trigger(s.get("stick") or "right", s.get("value") if s.get("value") is not None else 1.0, s.get("ms") or 250)
             if do == "hold":
                 why = need(self.title, {"do": "key", "text": text, "risky": s.get("risky")}, "", self.page)
                 if why: self.confirm(why, f"{self.name} · hold {text!r}", text, s)
@@ -1125,6 +1259,10 @@ class Halcyon:
         raise Stop(1, f"用完 {self.a.turns} 轮还没完成。")
 
     def close(self):
+        if getattr(self, "pad", None) is not None:
+            try: self.pad.close()
+            except Exception: pass
+            self.pad = None
         try: self.ax.p.stdin.close()
         except (OSError, AttributeError): pass
         if self.chain:
@@ -1339,7 +1477,9 @@ class Player(Halcyon):
         if not ok: raise Stop(1, out)
         if interception_policy(self.api) == "strict" and (CHAT.search(self.title) or SETTINGS.search(self.title)):
             raise Stop(3, f"需要确认：严格策略下游戏模式不允许用于「{self.name}」。")
+        imode = getattr(self, "input_mode", "virtual" if getattr(self, "bg", False) else "physical")
         bg = bool(getattr(self, "bg", False))
+        use_bg_capture = bg or imode == "gamepad"
         empty = fails = bg_stale = 0
         bg_warned = False
         prev_jpg, last_mark, last_steer_t = None, None, self.began
@@ -1348,13 +1488,14 @@ class Player(Halcyon):
             for ts, note in read_steers(last_steer_t):
                 last_steer_t = max(last_steer_t, ts)
                 self.notes = (self.notes + [f"- [LIVE USER STEER] {note}"])[-20:]
-            if not bg:
-                ua = self.ax.ask({"op": "user_active"}, 10)
-                if ua.get("ok") and ua.get("active"):
-                    raise Stop(8, "用户接管控制（User Wins），已立即释放所有按键并暂停。")
-            req = {"op": "frame", "max": self.a.size, "quality": 75, "grid": not self.a.no_grid, "fast": not bg}
+            ua = self.ax.ask({"op": "user_active"}, 10)
+            if ua.get("ok") and ua.get("active"):
+                raise Stop(8, "收到停止信号（热键 Ctrl+Shift+F12 / Pause 或严格模式让权），已立即释放所有输入并暂停。")
+            req = {"op": "frame", "max": self.a.size, "quality": 75, "grid": not self.a.no_grid, "fast": not use_bg_capture}
             if last_mark: req["mark"] = last_mark
             f = self.ax.ask(req, 40)
+            if not f["ok"] and use_bg_capture:
+                f = self.ax.ask({**req, "fast": True}, 40)
             if not f["ok"]: raise Stop(1, f.get("out") or "无法截取游戏画面。")
             hist = "\n".join(self.log[-20:]) or "(nothing)"
             notes = "\n\nNotes:\n" + "\n".join(self.notes) if self.notes else ""
@@ -1365,12 +1506,12 @@ class Player(Halcyon):
                 bg_stale = 0
             bg_note = ""
             if bg and bg_stale >= 2:
-                bg_note = "\nWARNING: Background PostMessage mode detected almost no screen change (change < 0.5) for 2 turns; this app may ignore background messages. Consider re-running without --background for foreground cursor-restore + User Wins mode."
+                bg_note = "\nWARNING: Virtual PostMessage mode detected almost no screen change (change < 0.5) for 2 turns; this app may ignore background messages. Consider --gamepad (ViGEmBus virtual Xbox 360) or --input physical."
                 if not bg_warned and not getattr(self.a, "quiet", False):
-                    print("（提示：后台 PostMessage 连续 2 轮画面几乎未变化，该应用可能忽略后台消息，可去掉 --background 改用前台归位光标 + User Wins 模式）", flush=True)
+                    print("（提示：虚拟 PostMessage 连续 2 轮画面几乎未变化，该游戏可能忽略后台窗口消息，可改用 --gamepad 虚拟手柄）", flush=True)
                     bg_warned = True
             warn = "\nWARNING: Screen barely changed after your last action — check the cyan marker against the target and adjust your coordinates or hold duration!" if turn > 1 and change < 0.8 else ""
-            mode_tag = " · Mode: background (no cursor steal)" if bg else ""
+            mode_tag = f" · [INPUT MODE: {imode}]"
             prompt = f"Goal: {self.a.task}\n\nTurn {turn}/{self.a.turns} · Window: {f.get('title') or self.title} · Size: {f.get('w')}x{f.get('h')} · Pixel change: {change}{mode_tag}{warn}{bg_note}\nDone so far:\n{hist}{notes}\n\nCoordinates are normalized 0..1000 matching the yellow grid labels."
             parts = [prompt]
             if prev_jpg:
@@ -1480,7 +1621,7 @@ def prompt_update_dialog(cur, latest, must=False):
 
 
 def maybe_enforce_update(mode):
-    if mode in ("setup", "stop", "usage", "update", "mcp", "serve", "init-config") or os.environ.get("HALCYON_NO_UPDATE_CHECK"): return
+    if mode in ("setup", "stop", "usage", "update", "mcp", "serve", "init-config", "dashboard") or os.environ.get("HALCYON_NO_UPDATE_CHECK"): return
     c = load(CONFIG)
     if isinstance(c, dict) and c.get("require_latest") is False and c.get("auto_update") is False: return
     info = check_update(force=False)
@@ -1533,6 +1674,8 @@ HALCYON_TOOLS = [
                 "app": {"type": "string"},
                 "steps": {"type": "array", "items": {"type": "object"}, "description": "Array of Halcyon step objects (press, set, type, menu, key, scroll, wait, see, open, url)"},
                 "background": {"type": "boolean", "description": "Windows zero-cursor-steal PostMessage mode"},
+                "input_mode": {"type": "string", "enum": ["virtual", "gamepad", "physical"]},
+                "stop_policy": {"type": "string", "enum": ["hotkey", "strict"]},
                 "allow": {"type": "array", "items": {"type": "string"}},
                 "allow_app": {"type": "array", "items": {"type": "string"}},
                 "on": {"type": "array", "items": {"type": "string"}},
@@ -1577,6 +1720,8 @@ HALCYON_TOOLS = [
                 "size": {"type": "integer", "default": 960},
                 "interval": {"type": "number", "default": 0.15},
                 "background": {"type": "boolean", "description": "Windows zero-cursor-steal PostMessage mode"},
+                "input_mode": {"type": "string", "enum": ["virtual", "gamepad", "physical"], "default": "virtual"},
+                "stop_policy": {"type": "string", "enum": ["hotkey", "strict"], "default": "hotkey"},
                 "no_grid": {"type": "boolean"},
                 "dry_run": {"type": "boolean"},
             },
@@ -1669,6 +1814,9 @@ def _tool_args(mode, d):
         show_private=bool(d.get("show_private", False)),
         send_picture=bool(d.get("send_picture", False)),
         background=d.get("background") if isinstance(d.get("background"), bool) else None,
+        input_mode=d.get("input_mode") if d.get("input_mode") in ("virtual", "gamepad", "physical") else None,
+        stop_policy=d.get("stop_policy") if d.get("stop_policy") in ("hotkey", "strict") else None,
+        gamepad=(d.get("input_mode") == "gamepad"),
     )
 
 
@@ -1978,10 +2126,53 @@ def init_config_cmd(target="all"):
     print(json.dumps(out, ensure_ascii=False, indent=2))
 
 
+DASHBOARD_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/><title>Halcyon 实时额度看板</title><style>
+:root{--bg:#0f141d;--card:#171e2b;--border:#273247;--fg:#e6edf7;--muted:#93a4bd;--ok:#34d399;--err:#f87171}
+@media(prefers-color-scheme:light){:root{--bg:#f5f7fb;--card:#fff;--border:#e2e8f0;--fg:#0f172a;--muted:#64748b;--ok:#059669;--err:#dc2626}}
+*{box-sizing:border-box}body{margin:0;padding:24px;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.wrap{max-width:720px;margin:0 auto}.card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:20px;margin-bottom:16px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.badge{font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid var(--border);font-weight:600}
+.mono{font-family:ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums}.muted{color:var(--muted);font-size:13px}.ok{color:var(--ok)}.err{color:var(--err)}
+.bar-bg{width:100%;height:12px;border-radius:999px;background:var(--border);overflow:hidden;margin:10px 0 8px}.bar-fg{height:100%;background:linear-gradient(90deg,#06b6d4,#3b82f6);border-radius:999px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:12px}.sub{border:1px solid var(--border);border-radius:10px;padding:14px}.big{font-size:22px;font-weight:700;margin:4px 0}
+table{width:100%;border-collapse:collapse;margin-top:10px;font-size:13px}th,td{padding:8px 6px;border-bottom:1px solid var(--border);text-align:left}th.r,td.r{text-align:right}
+</style></head><body><div class="wrap"><div class="card"><div class="row"><div style="font-size:18px;font-weight:700">Halcyon 实时额度看板 <span id="ver" class="badge mono">v0.5.1</span> <span id="month" class="muted mono"></span></div><span id="status" class="badge ok">● 实时刷新 (2s)</span></div>
+<div style="margin-top:16px"><div class="row"><span class="muted">付费层预估消费 / 月度预算上限</span><span id="budgetTxt" class="mono" style="font-weight:700">-</span></div><div class="bar-bg"><div id="bar" class="bar-fg" style="width:1%"></div></div><div class="row muted"><span id="remTxt" class="mono"></span><span id="policyTxt"></span></div></div>
+<div class="grid"><div class="sub"><div class="row"><b>免费层</b><span id="freeState" class="ok"></span></div><div class="big mono">$0.00</div><div id="freeStats" class="muted mono"></div></div><div class="sub"><div class="row"><b>付费层</b><span id="paidState" class="ok"></span></div><div id="paidUsd" class="big mono">$0.0000</div><div id="paidStats" class="muted mono"></div></div></div></div>
+<div class="card"><div class="row"><b>按模型明细</b><span id="updated" class="muted mono"></span></div><table><thead><tr><th>路由 / 模型</th><th class="r">调用</th><th class="r">输入</th><th class="r">输出</th><th class="r">预估费用</th></tr></thead><tbody id="rows" class="mono"></tbody></table></div></div>
+<script>async function r(){try{const d=await(await fetch('/api/usage',{cache:'no-store'})).json();ver.textContent='v'+d.version;month.textContent=d.month;const p=d.paid,f=d.free;budgetTxt.textContent='$'+Number(p.spent_usd).toFixed(4)+' / '+(p.budget_usd!=null?'$'+Number(p.budget_usd).toFixed(2):'无上限');bar.style.width=(p.pct!=null?Math.min(100,Math.max(1,p.pct)):0)+'%';remTxt.textContent=p.remaining_usd!=null?'已用 '+Number(p.pct).toFixed(2)+'% · 剩余 $'+Number(p.remaining_usd).toFixed(4):'';policyTxt.textContent='策略: '+d.policy.interception_policy;freeState.textContent=f.enabled?'已启用':'未启用';freeStats.textContent=f.calls+' 次 · '+Number(f.tokens).toLocaleString()+' tok';paidState.textContent=p.blocked?'已达上限':(p.enabled?'已启用':'未启用');paidState.className=p.blocked?'err':'ok';paidUsd.textContent='$'+Number(p.spent_usd).toFixed(6);paidStats.textContent=p.calls+' 次 · '+Number(p.input_tokens).toLocaleString()+' 入 / '+Number(p.output_tokens).toLocaleString()+' 出';rows.innerHTML=(d.by_model||[]).map(x=>'<tr><td>'+x.route+'</td><td class="r">'+x.calls+'</td><td class="r">'+Number(x.input_tokens).toLocaleString()+'</td><td class="r">'+Number(x.output_tokens).toLocaleString()+'</td><td class="r">'+(x.tier==='paid'?'$'+Number(x.usd).toFixed(6):'$0.00')+'</td></tr>').join('')||'<tr><td colspan="5" class="muted">暂无记录</td></tr>';updated.textContent='更新 '+new Date().toLocaleTimeString()}catch(e){status.textContent='连接断开';status.className='badge err'}}r();setInterval(r,2000)</script></body></html>"""
+
+
+def make_dashboard_handler():
+    class DashHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            if urllib.parse.urlsplit(self.path).path == "/api/usage":
+                raw = json.dumps(usage_summary(), ensure_ascii=False).encode("utf-8")
+                self.send_response(200); self.send_header("Content-Type", "application/json; charset=utf-8"); self.send_header("Cache-Control", "no-store"); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+            else:
+                raw = DASHBOARD_HTML.encode("utf-8")
+                self.send_response(200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+    return DashHandler
+
+
+def serve_dashboard(host="127.0.0.1", port=18429):
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        raise Stop(2, "安全限制：实时额度看板仅允许绑定本机地址。")
+    srv = http.server.ThreadingHTTPServer((host, port), make_dashboard_handler())
+    print(f"Halcyon v{__version__} 实时额度看板已启动：http://{host}:{srv.server_address[1]}/", flush=True)
+    try: srv.serve_forever()
+    except KeyboardInterrupt: pass
+    finally: srv.server_close()
+
+
 def setup():
     p = helper_path(force=not WIN); h = Helper([p]); r = h.ask({"op": "trusted"}); ok = r.get("trusted"); h.p.stdin.close(); api = provider()
     print(f"✅ 界面助手可用（Halcyon v{__version__}）"); print("✅ 有界面操作权限" if ok else "⛔ 缺辅助功能权限：系统设置 → 隐私与安全性 → 辅助功能，打开运行 Halcyon 的应用（例如 Antigravity）")
     print("✅ 能识别画面" if r.get("sees") else "ℹ️  不能识别画面（可选）：系统设置 → 隐私与安全性 → 屏幕录制，打开运行 Halcyon 的应用后重开它" if not WIN else "ℹ️  不能识别画面：文字识别没有编译成功，或 Windows 没有装文字识别语言包")
+    if WIN:
+        print("✅ 虚拟手柄（ViGEmBus + vgamepad）可用" if vgamepad_available() else "ℹ️  虚拟手柄可选：安装 ViGEmBus + pip install vgamepad 启用 --gamepad")
+        print(f"ℹ️  默认输入：{input_mode_of(None, 'play')}（不抢物理鼠标） · 停止策略：{stop_policy_of()}（热键 Ctrl+Shift+F12 / Pause）")
     if api and (isinstance(api.get("tiers"), dict) or api.get("monthly_budget_usd") is not None):
         s = usage_summary(api); f, pa = s["free"], s["paid"]
         if f["enabled"]:
@@ -2002,10 +2193,13 @@ def main():
     for s in (sys.stdout, sys.stderr, sys.stdin):
         if hasattr(s, "reconfigure"): s.reconfigure(encoding="utf-8", errors="replace")
     if len(sys.argv) > 1 and sys.argv[1] in ("--version", "-V"): print(f"halcyon {__version__}"); return
-    modes = ("look", "do", "run", "watch", "play", "setup", "stop", "steer", "usage", "update", "mcp", "serve", "init-config")
+    modes = ("look", "do", "run", "watch", "play", "setup", "stop", "steer", "usage", "update", "mcp", "serve", "init-config", "dashboard")
     mode = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in modes else "run"
     argv = sys.argv[2:] if len(sys.argv) > 1 and sys.argv[1] == mode else sys.argv[1:]
-    p = argparse.ArgumentParser(prog="halcyon", description="读界面文字/画面来操作 Mac 和 Windows 应用与游戏。支持 MCP / REST 通用接口。用法：run | play | steer | look | do | watch | mcp | serve | init-config | usage | update | stop | setup")
+    p = argparse.ArgumentParser(prog="halcyon", description="读界面文字/画面来操作 Mac 和 Windows 应用与游戏。默认虚拟外设不抢物理鼠标。用法：run | play | steer | look | do | watch | dashboard | mcp | serve | init-config | usage | update | stop | setup")
+    if mode == "dashboard":
+        p.add_argument("--host", default="127.0.0.1")
+        p.add_argument("--port", type=int, default=18429)
     if mode == "steer":
         p.add_argument("text", help="向正在运行的 play 任务发送实时引导指令")
     if mode == "usage":
@@ -2045,7 +2239,10 @@ def main():
     if mode == "do": p.add_argument("steps", help="JSON 数组，或 - 从标准输入读，或 @文件")
     if mode in ("do", "run", "play"):
         p.add_argument("--background", action="store_true", default=None, help="后台零抢鼠标模式（Windows PostMessage，不移动物理鼠标）")
-    if mode not in ("usage", "update", "steer", "mcp", "serve", "init-config"):
+        p.add_argument("--input", dest="input_mode", choices=("virtual", "gamepad", "physical"), default=None, help="输入通道：virtual 虚拟鼠标/键（play 默认）/ gamepad 虚拟 Xbox 360 手柄 / physical 物理输入")
+        p.add_argument("--gamepad", action="store_true", help="快捷方式：等价于 --input gamepad（需 ViGEmBus + vgamepad）")
+        p.add_argument("--stop-policy", dest="stop_policy", choices=("hotkey", "strict"), default=None, help="停止策略：hotkey 仅热键 Ctrl+Shift+F12/Pause（默认）/ strict 旧版严格让权")
+    if mode not in ("usage", "update", "steer", "mcp", "serve", "init-config", "dashboard"):
         p.add_argument("--app", required=mode in ("look", "do", "play"), help="从哪个应用开始"); p.add_argument("--dry-run", action="store_true", help="只看打算做什么，不执行")
         p.add_argument("--find", default="", help="look 时只列包含这个词的元素")
         p.add_argument("--allow", action="append", default=[], metavar="文字", help="放行包含这段文字的敏感步骤（仅在用户明确同意后；每个只放行一步）")
@@ -2059,6 +2256,8 @@ def main():
     if mode == "stop": os.makedirs(HOME, exist_ok=True); open(HALT, "w").close(); print("已通知正在运行的 Halcyon 停止。"); return
     a = p.parse_args(argv); a._mode = mode; t0 = time.time(); h, code, msg = None, 1, ""
     try:
+        if mode == "dashboard":
+            serve_dashboard(a.host, a.port); return
         if mode == "mcp":
             if a.transport == "http": serve_http(a.host, a.port, a.token or None, a.allow_remote)
             else: mcp_stdio_serve()

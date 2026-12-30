@@ -85,7 +85,8 @@ halcyon init-config    # 生成各家模型与 Harness 的配置模板
 
 - 微信和企业微信（会封号），没有放行参数。
 - 听视频里的声音；没有字幕时只看画面。
-- **后台零抢鼠标模式（v0.5.0，Windows `--background`）**：对 Win32/WPF/Canvas 等支持消息驱动的窗口优先走 `PostMessage`（`WM_MOUSEMOVE` / `WM_LBUTTONDOWN` / `WM_LBUTTONUP` / `WM_KEYDOWN` / `WM_KEYUP`），完全不移动物理鼠标指针也不抢前台焦点；抓帧走 `PrintWindow`。若连续 2 轮画面变化 `< 0.5`，自动提示切换回前台归位光标 + `User Wins` 模式。
+- **默认虚拟外设 + 放宽停止热键 + 实时额度看板（v0.5.1）**：Windows 上 `play` 默认走 `input_mode: "virtual"`（`PostMessage` 虚拟鼠标/键）且支持可选 `--gamepad`（ViGEmBus + `vgamepad` 虚拟 Xbox 360 手柄，`pad_btn` / `pad_stick` / `pad_trigger`，强制保留 `Fair()` 反作弊校验），绝不接管物理光标；默认停止策略改为 **`stop_policy: "hotkey"`**（仅 `Ctrl+Shift+F12` / `Pause` / `halcyon stop` 中断，不再因日常动鼠标或游戏内 `Esc` 误停）；新增 `halcyon.py dashboard` 一键开启 `http://127.0.0.1:18429/` 实时看板。
+- **后台零抢鼠标模式（v0.5.0，Windows `--background`）**：对 Win32/WPF/Canvas 等支持消息驱动的窗口优先走 `PostMessage`（`WM_MOUSEMOVE` / `WM_LBUTTONDOWN` / `WM_LBUTTONUP` / `WM_KEYDOWN` / `WM_KEYUP`），完全不移动物理鼠标指针也不抢前台焦点；抓帧走 `PrintWindow`。若连续 2 轮画面变化 `< 0.5`，自动提示切换 `--gamepad` 或 `--input physical`。
 - **游戏模式与 Skydive 策略（v0.4.0，`play` / `steer`）**：对齐 Skydive 实时视觉协作策略——支持 **User Wins** 即时让权（移动鼠标/按 `Esc` 立刻释放按键并退出，退出码 `8`）、上一帧/当前帧双帧对比、青色操作轨迹标记、坐标日志与低变化自动纠偏、`halcyon.py steer` 实时改向，以及默认 `"policy": "skydive"` 动作级拦截（可切 `"strict"`）。反作弊游戏（EasyAntiCheat、BattlEye、HoYoKProtect、ACE、Vanguard 等）与微信仍保持硬拦截不发任何输入。
 - **强制更新弹窗与自动更新（v0.3.1，`update`）**：默认开启 `require_latest: true`，运行发现 GitHub Releases 有新版本时会弹出置顶“立即更新 / 退出”对话框（选退出或无界面环境会以退出码 `4` 自动退出）；设 `"auto_update": true` 可自动升级，设 `"require_latest": false` 或 `HALCYON_NO_UPDATE_CHECK=1` 可暂缓提示（仍受 `min_version` 约束）。不会覆盖本地 `config.json` 与 `usage.json`。
 - 密码框、验证码、支付信息。

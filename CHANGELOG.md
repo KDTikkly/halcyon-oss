@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.5.1 (2026-12-30)
+
+### Added & Changed
+- **默认纯虚拟外设输入（绝不抢物理鼠标）**：
+  - `play` 在 Windows 上默认启用 **`input_mode: "virtual"`**（Win32 `PostMessage` 虚拟鼠标/键盘 + `PrintWindow` 抓帧），彻底不移动用户物理光标、不抢前台焦点；需物理 `SendInput` 时显式传 `--input physical`。
+  - 新增可选 **ViGEmBus 虚拟 Xbox 360 手柄通道（`--gamepad` / `--input gamepad`）**：支持 `pad_btn`、`pad_stick`、`pad_trigger`，零依赖懒加载可选 `vgamepad`，并在每次输出前强制调用 `op="fair"` 执行微信与反作弊 `Fair()` 校验。
+- **放宽停止条件（默认 `stop_policy: "hotkey"`）**：
+  - 正常移动鼠标、打字或游戏内 `Esc` 不再误触发 `User Wins` 中断；仅在主动按下 **`Ctrl+Shift+F12`**、**`Pause`** 或调用 `halcyon stop` 时停止并释放按键/摇杆。支持 `--stop-policy strict` 切回旧版严格让权。
+- **内置实时额度看板（`halcyon.py dashboard`）**：
+  - 启动 `http://127.0.0.1:18429/` 实时网页看板（每 2 秒自动刷新，零密钥，浅色/深色自适应）。
+
 ## v0.5.0 (2026-12-30)
 
 ### Added & Changed

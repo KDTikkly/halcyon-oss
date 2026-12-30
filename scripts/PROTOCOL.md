@@ -72,3 +72,10 @@ Passing `"bg": true` to `click_xy`, `drag`, `move`, `key`, or `hold` routes inpu
 - `Guard()` (WeChat/admin checks), `Fair()` (anti-cheat checks), `PasswordFocused()`, and `Esc` abort (`user_wins`) remain enforced.
 - `frame` with `"fast": false` captures strictly via `PrintWindow` (never focuses the target window).
 - Applications using Raw Input / DirectInput may ignore background messages; callers detect `change < 0.5` and advise switching to foreground cursor-restore + `User Wins` mode.
+
+## Relaxed Stop Policy & Gamepad Gate (v0.5.1, Windows)
+
+| op | request | answer |
+|---|---|---|
+| set_policy | stop_policy="hotkey"\|"strict" | `"hotkey"` (default) triggers `user_wins` only on `Ctrl+Shift+F12` or `Pause`; `"strict"` restores legacy `Esc` + cursor-displacement + idle checks |
+| fair | | runs `Guard()` (WeChat/admin) and `Fair()` (anti-cheat) checks before virtual gamepad output |

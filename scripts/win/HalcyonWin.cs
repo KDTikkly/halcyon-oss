@@ -739,8 +739,18 @@ static class Halcyon {
   static bool sent;
   static int ownX, ownY;
   static bool ownCursor;
+  static string stopPolicy = "hotkey"; // "hotkey" (default v0.5.1: Ctrl+Shift+F12 / Pause only) or "strict" (Esc + cursor move + idle)
+  static bool KillHotkeyPressed() {
+    bool ctrl = (Win32.GetAsyncKeyState(0x11) & 0x8000) != 0;
+    bool shift = (Win32.GetAsyncKeyState(0x10) & 0x8000) != 0;
+    bool f12 = (Win32.GetAsyncKeyState(0x7B) & 0x8000) != 0;
+    bool pause = (Win32.GetAsyncKeyState(0x13) & 0x8000) != 0;
+    return (ctrl && shift && f12) || pause;
+  }
   static bool UserWins() {
-    if ((Win32.GetAsyncKeyState(0x1B) & 0x8000) != 0) return true; // Esc always yields to the user
+    if (KillHotkeyPressed()) return true;
+    if (stopPolicy != "strict") return false;
+    if ((Win32.GetAsyncKeyState(0x1B) & 0x8000) != 0) return true; // strict mode: Esc also yields
     if (ownCursor) {
       Win32.POINT p;
       if (Win32.GetCursorPos(out p) && (Math.Abs(p.X - ownX) > 16 || Math.Abs(p.Y - ownY) > 16)) return true;
@@ -956,8 +966,7 @@ static class Halcyon {
     if (Banned(owner)) throw new Oops(NeverMsg);
     return at;
   }
-  // ---------- zero-cursor-steal background input (v0.5.0) ----------
-  static bool EscPressed() { return (Win32.GetAsyncKeyState(0x1B) & 0x8000) != 0; }
+  // ---------- zero-cursor-steal background input (v0.5.0 / v0.5.1) ----------
   static IntPtr MakeLParam(int x, int y) { return new IntPtr(((y & 0xFFFF) << 16) | (x & 0xFFFF)); }
   static IntPtr KeyLParam(int vk, bool up, bool prevDown) {
     uint scan = Win32.MapVirtualKey((uint)vk, 0) & 0xFFu;
@@ -1003,7 +1012,7 @@ static class Halcyon {
     downMsg = 0x0201u; upMsg = 0x0202u; dblMsg = 0x0203u; wMask = 0x0001;
   }
   static void BgClickXY(double x, double y, bool norm, int count, string button, int holdMs) {
-    if (EscPressed()) throw new Oops("user_wins");
+    if (UserWins()) throw new Oops("user_wins");
     IntPtr targetH; int cx, cy; Win32.POINT sp;
     ResolveBgPoint(x, y, norm, out targetH, out cx, out cy, out sp);
     uint downMsg, upMsg, dblMsg; int wMask;
@@ -1014,7 +1023,7 @@ static class Halcyon {
     Win32.PostMessage(targetH, 0x0200u, IntPtr.Zero, lp); // WM_MOUSEMOVE
     Pause(15);
     for (int i = 0; i < n; i++) {
-      if (EscPressed()) throw new Oops("user_wins");
+      if (UserWins()) throw new Oops("user_wins");
       Win32.PostMessage(targetH, i == 0 ? downMsg : dblMsg, new IntPtr(wMask), lp);
       try { Pause(hold); }
       finally { Win32.PostMessage(targetH, upMsg, IntPtr.Zero, lp); }
@@ -1023,7 +1032,7 @@ static class Halcyon {
     Pause(20);
   }
   static void BgDragXY(double x1, double y1, double x2, double y2, bool norm, string button, int ms, int steps) {
-    if (EscPressed()) throw new Oops("user_wins");
+    if (UserWins()) throw new Oops("user_wins");
     IntPtr h1, h2; int x1c, y1c, x2c, y2c; Win32.POINT sp1, sp2;
     ResolveBgPoint(x1, y1, norm, out h1, out x1c, out y1c, out sp1);
     ResolveBgPoint(x2, y2, norm, out h2, out x2c, out y2c, out sp2);
@@ -1044,7 +1053,7 @@ static class Halcyon {
     try {
       Pause(20);
       for (int i = 1; i <= n; i++) {
-        if (EscPressed()) { yielded = true; break; }
+        if (UserWins()) { yielded = true; break; }
         int mx = x1c + (int)Math.Round((double)(x2c - x1c) * i / n);
         int my = y1c + (int)Math.Round((double)(y2c - y1c) * i / n);
         lastLp = MakeLParam(mx, my);
@@ -1058,7 +1067,7 @@ static class Halcyon {
     if (yielded) throw new Oops("user_wins");
   }
   static void BgMoveXY(double x, double y, bool norm) {
-    if (EscPressed()) throw new Oops("user_wins");
+    if (UserWins()) throw new Oops("user_wins");
     IntPtr targetH; int cx, cy; Win32.POINT sp;
     ResolveBgPoint(x, y, norm, out targetH, out cx, out cy, out sp);
     Win32.PostMessage(targetH, 0x0200u, IntPtr.Zero, MakeLParam(cx, cy));
@@ -1067,7 +1076,7 @@ static class Halcyon {
   static void BgKeys(string text) {
     List<Win> ws = Guard();
     Fair();
-    if (EscPressed()) throw new Oops("user_wins");
+    if (UserWins()) throw new Oops("user_wins");
     Win front = FrontWindow(ws);
     if (InFront() && PasswordFocused()) throw new Oops(SecretMsg);
     string s = (text ?? "").Trim().ToLowerInvariant(), name;
@@ -1094,7 +1103,7 @@ static class Halcyon {
   static void BgHoldKeys(string text, int ms) {
     List<Win> ws = Guard();
     Fair();
-    if (EscPressed()) throw new Oops("user_wins");
+    if (UserWins()) throw new Oops("user_wins");
     Win front = FrontWindow(ws);
     if (InFront() && PasswordFocused()) throw new Oops(SecretMsg);
     string s = (text ?? "").Trim().ToLowerInvariant();
@@ -1114,7 +1123,7 @@ static class Halcyon {
       foreach (int vk in vks) Win32.PostMessage(front.H, 0x0100u, new IntPtr(vk), KeyLParam(vk, false, false));
       Stopwatch clock = Stopwatch.StartNew();
       while (clock.ElapsedMilliseconds < hold) {
-        if (EscPressed()) { yielded = true; break; }
+        if (UserWins()) { yielded = true; break; }
         long left = hold - clock.ElapsedMilliseconds;
         Pause((int)Math.Min(40L, Math.Max(1L, left)));
         if (clock.ElapsedMilliseconds < hold)
@@ -2152,6 +2161,13 @@ static class Halcyon {
         break;
       case "move_rel": MoveRel(Int(q, "dx", 0), Int(q, "dy", 0), Int(q, "steps", 8), Int(q, "ms", 80)); r["out"] = "moved"; break;
       case "user_active": r["active"] = UserWins(); break;
+      case "set_policy": {
+        string sp = (Get(q, "stop_policy") as string ?? "hotkey").Trim().ToLowerInvariant();
+        stopPolicy = sp == "strict" ? "strict" : "hotkey";
+        r["stop_policy"] = stopPolicy;
+        break;
+      }
+      case "fair": Guard(); Fair(); r["fair"] = true; break;
       case "frame": Merge(r, Frame(Int(q, "max", 960), Int(q, "quality", 75), !(Get(q, "grid") is bool) || (bool)Get(q, "grid"), !(Get(q, "fast") is bool) || (bool)Get(q, "fast"), Get(q, "mark") as J)); break;
       case "menu": {
         List<string> path = new List<string>();

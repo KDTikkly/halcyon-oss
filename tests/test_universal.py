@@ -129,7 +129,7 @@ try:
         # Refuse remote bind without --allow-remote
         check("serve_http blocks 0.0.0.0 without allow_remote", stop(h.serve_http, "0.0.0.0", 0, "tok", False) == 2)
 
-        # 4. Background play mode: bg=True, fast=False, no user_active abort, low-change warning after 2 static turns
+        # 4. Background play mode: bg=True, fast=False, no user_active abort on mouse, low-change warning after 2 static turns
         class FakeBgHelper:
             def __init__(self): self.did = []
             def ask(self, q, wait=0):
@@ -137,14 +137,15 @@ try:
                 op = q["op"]
                 if op == "resolve": return {"ok": True, "path": "/games/GameApp.exe", "title": "GameApp", "name": "GameApp"}
                 if op == "open": return {"ok": True, "pid": 42, "windows": 1}
-                if op == "user_active": return {"ok": True, "active": True}  # would abort in foreground!
+                if op == "user_active": return {"ok": True, "active": False}  # hotkey policy ignores mouse move
+                if op == "fair": return {"ok": True, "fair": True}
                 if op == "frame": return {"ok": True, "jpg": "SlBH", "w": 800, "h": 600, "change": 0.1, "title": "GameApp"}
                 return {"ok": True, "out": "clicked (bg)"}
         bg_hlp = FakeBgHelper()
         gp = h.Player.__new__(h.Player)
-        gp.a = types.SimpleNamespace(_mode="play", task="test bg", app="GameApp", model=None, tier="auto", turns=4, size=960, interval=0, no_grid=False, dry_run=False, quiet=True, read_only=False, allow=[], allow_app=[], on=[], show_private=False, see=False, allow_icons=False, send_picture=False, background=True)
+        gp.a = types.SimpleNamespace(_mode="play", task="test bg", app="GameApp", model=None, tier="auto", turns=4, size=960, interval=0, no_grid=False, dry_run=False, quiet=True, read_only=False, allow=[], allow_app=[], on=[], show_private=False, see=False, allow_icons=False, send_picture=False, background=True, input_mode="virtual", stop_policy="hotkey", gamepad=False)
         gp.api = {"api": "openai", "base_url": "https://example.com", "key": "x", "models": ["m"], "tiers": {"paid": {"models": ["m"]}}, "paid_modes": ["watch", "play"], "paid_for_pictures": True, "hedge": False}
-        gp.ax, gp.bg = bg_hlp, True
+        gp.ax, gp.bg, gp.input_mode, gp.stop_policy, gp.pad = bg_hlp, True, "virtual", "hotkey", None
         gp.path, gp.pid, gp.title, gp.name = "", 0, "", ""
         gp.notes, gp.page, gp.here, gp.began, gp.allow = [], "", "", 9e18, []
         gp.mask = h.Mask("", True)
@@ -159,13 +160,51 @@ try:
             [{"do": "done", "text": "done"}],
         ])
         gp.ask_models = lambda user, how=None: (sent.append(user), next(ans))[1]
-        check("background play completes despite user_active=True", stop(gp.play) == 0)
+        check("background play completes under hotkey policy", stop(gp.play) == 0)
         frames = [q for q in bg_hlp.did if q["op"] == "frame"]
         clicks = [q for q in bg_hlp.did if q["op"] == "click_xy"]
         holds = [q for q in bg_hlp.did if q["op"] == "hold"]
         check("background play uses fast=False on frames", len(frames) == 3 and all(q["fast"] is False for q in frames))
         check("background play passes bg=True on click_xy & hold", clicks and clicks[0].get("bg") is True and holds and holds[0].get("bg") is True)
-        check("background play emits PostMessage fallback warning on turn 3", "Background PostMessage mode" in sent[2][0])
+        check("background play emits virtual PostMessage fallback warning on turn 3", "Virtual PostMessage mode" in sent[2][0])
+
+        # 4b. v0.5.1 virtual-first defaults, hotkey stop policy, VirtualPad & fair gate, and dashboard
+        check("default stop_policy is hotkey", h.stop_policy_of() == "hotkey")
+        if h.WIN:
+            check("default play input_mode on Windows is virtual", h.input_mode_of(None, "play") == "virtual")
+        check("tidy_game accepts gamepad ops", all(h.tidy_game({"do": d}) for d in ("pad_btn", "pad_stick", "pad_trigger")))
+        check("format_game_step formats gamepad ops", "left" in h.format_game_step({"do": "pad_stick", "stick": "left", "x": 0, "y": 1, "ms": 200}) and "'a'" in h.format_game_step({"do": "pad_btn", "text": "a", "ms": 100}))
+
+        class FakePad:
+            def __init__(self): self.calls = []
+            def press_btn(self, t, ms=120): self.calls.append(("btn", t, ms)); return True, "ok"
+            def move_stick(self, st, x, y, ms=400): self.calls.append(("stick", st, x, y)); return True, "ok"
+            def pull_trigger(self, st, v, ms=250): self.calls.append(("trig", st, v)); return True, "ok"
+            def close(self): self.calls.append(("close",))
+
+        gp.pad = FakePad()
+        ok_b, _ = gp.run_step({"do": "pad_btn", "text": "a", "ms": 80})
+        ok_s, _ = gp.run_step({"do": "pad_stick", "stick": "left", "x": 0.5, "y": 1.0, "ms": 200})
+        ok_t, _ = gp.run_step({"do": "pad_trigger", "stick": "right", "value": 0.8, "ms": 100})
+        check("gamepad ops enforce fair check and dispatch to VirtualPad", ok_b and ok_s and ok_t and any(q["op"] == "fair" for q in bg_hlp.did) and len(gp.pad.calls) == 3)
+
+        class AntiCheatPadHelper:
+            def ask(self, q, wait=0):
+                if q["op"] == "fair": return {"ok": False, "out": "this game has an anti-cheat, so no input is sent to it"}
+                return {"ok": True}
+        gp.ax = AntiCheatPadHelper()
+        check("virtual gamepad still blocked on anti-cheat (exit 2)", stop(gp.run_step, {"do": "pad_btn", "text": "a"}) == 2)
+
+        # Dashboard HTTP server test
+        dsrv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), h.make_dashboard_handler())
+        dport = dsrv.server_address[1]
+        dth = threading.Thread(target=dsrv.serve_forever, daemon=True); dth.start()
+        try:
+            st_html, _ = urllib.request.urlopen(f"http://127.0.0.1:{dport}/", timeout=5).status, True
+            st_j, body_j = http_req(f"http://127.0.0.1:{dport}/api/usage")
+            check("dashboard serves HTML and live usage JSON", st_html == 200 and st_j == 200 and body_j["version"] == h.__version__)
+        finally:
+            dsrv.shutdown(); dsrv.server_close()
 
         # 5. Antigravity Plugin Manifest & Bundle Validation
         pj = json.load(open(os.path.join(ROOT, "plugin.json"), encoding="utf-8"))

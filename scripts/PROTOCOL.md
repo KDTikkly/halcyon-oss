@@ -37,3 +37,15 @@ The picture stays in the helper's memory. It is never written to disk, and leave
 `"kind":"icon"` (text is empty, conf -1): a picture-like spot without text, 12 to 72 units on each side, ratio at most 2.5, not overlapping a text item by more than a fifth. Found locally: grey picture, edges by gradient, closed by about 3 units, connected parts. A part that contains text or many parts is a container, not an icon. At most 60, the most compact first, then in reading order.
 
 `tap`, in this order: (1) wait until the user is idle and bring the app to the front, as `front` does; (2) fail with `stale` when the window moved or changed its size; (3) capture again and fail with `stale` when the mean grey difference inside the item is over 12 of 255; (4) fail with `something else covers it` when the topmost window at that point is not the captured one; (5) if an accessibility element with a name and an action is at that point, answer `ok:false, out:"inside", via:'Role "label"'` without clicking, unless climb; refuse a password field; (6) click.
+
+No real input goes to an app with an anti-cheat in its folder: `this game has an anti-cheat, so no input is sent to it`.
+
+## Watching
+
+`see` also takes `icons` (false = text only, faster) and `settle` (Windows: wait up to that many ms until the picture is quiet), and answers `change`: the mean difference, 0 to 255, from the picture before. `picture` with `jpeg: true` answers `jpg` instead of `png`; `max` is its longest side.
+
+| op | request | answer |
+|---|---|---|
+| video | file | `duration` in seconds. Fails with `no such file` or `this computer cannot open this video` |
+| scan | file, at: [seconds..] | `changes`: for each second, how much the picture differs from the one before (0 to 255). Small pictures, no text recognition |
+| still | file, at, keep=0 | the picture at that second: `change`, `same`. When `change` is below `keep` only `same: true`; else it becomes the last capture, and `items` (text only), `w`, `h` are given |

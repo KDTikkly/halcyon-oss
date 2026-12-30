@@ -55,4 +55,25 @@ if icon:
     c, o = run("do", *A, steps=[{"do": "press", "id": icon[2]}]); check("a nameless icon asks first", c == 3)
     c, o = run("look", *A); c, o = run("do", *A, "--allow-icons", steps=[{"do": "press", "id": icon[2]}]); check("an allowed icon is pressed", c == 0 and "State: icon" in o)
 p.kill()
+
+# A one-minute video, watched by a pretend model that gives fixed answers. It tests reading the file, the pictures and the masking.
+import base64, http.server, threading
+asked = []
+class Model(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_POST(self):
+        q = json.loads(self.rfile.read(int(self.headers["Content-Length"]))); asked.append(q); name = q["tools"][0]["function"]["name"]
+        steps = [{"time": "0:30", "what": "circle turns green"}] if name == "watch" else [{"text": "finished"}]
+        b = json.dumps({"choices": [{"message": {"tool_calls": [{"function": {"name": name, "arguments": json.dumps({"steps": steps})}}]}}]}).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model); threading.Thread(target=server.serve_forever, daemon=True).start()
+config = os.path.join(tempfile.mkdtemp(), "config.json")
+with open(config, "w") as f: json.dump({"api": "openai", "base_url": f"http://127.0.0.1:{server.server_port}/v1", "key": "test", "models": ["fake"]}, f)
+os.environ["HALCYON_CONFIG"] = config
+c, out = run("watch", "when does the circle change?", os.path.join(here, "clip.mp4"), "--frames", "12"); check("a video is watched", c == 0 and "finished" in out and "1:00" in out)
+sent = json.dumps(asked); pictures = [p["image_url"]["url"].split(",")[1] for q in asked for p in q["messages"][1]["content"] if isinstance(p, dict) and p["type"] == "image_url"]
+check("the model gets the pictures", len(pictures) >= 4 and all(p.startswith("/9j/") for p in pictures)); check("text in the video is read, and private text is masked", "Part two" in sent and "fake.user" not in sent and "[email-1]" in sent)
+if pictures:
+    with open(os.path.join(os.environ.get("RUNNER_TEMP", tempfile.gettempdir()), "painted-video.jpg"), "wb") as f: f.write(base64.b64decode(pictures[-1]))
+server.shutdown()
 print("failed:", failed) if failed else print("all passed"); sys.exit(bool(failed))

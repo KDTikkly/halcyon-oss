@@ -6,6 +6,34 @@
 
 给 Google Antigravity 与任意 AI Agent Harness 用的跨平台桌面操作插件：读界面文字（及可选局部 OCR / 视觉）来操作 Mac、Windows 应用、画布小游戏和长视频。
 
+## 整体架构 · v5.1.1
+
+```mermaid
+flowchart TB
+    client["Antigravity 插件 · 其他 Agent · 终端"] --> entry["MCP · REST · CLI"]
+    entry --> core["Halcyon · Python 任务调度"]
+
+    core --> direct["look / do<br/>读取界面或执行指定步骤"]
+    core --> runMode["run<br/>桌面任务规划"]
+    core --> playMode["play<br/>连续画面与操作反馈"]
+    core --> watchMode["watch<br/>视频或窗口分析"]
+
+    runMode & playMode & watchMode --> router["模型路由<br/>免费层 / 付费层 · 预算检查"]
+    router <--> model["配置的文本或视觉模型"]
+    router -.-> usage["用量记录 · 实时看板"]
+    router -->|watch| answer["时间线与问答"]
+    router -->|run / play 动作| guard["动作检查<br/>应用限制 · 敏感操作确认 · 停止信号"]
+    direct -->|do| guard
+    direct -->|look| native
+    guard --> native["本机助手 · JSON 消息<br/>读取控件 · OCR · 采集画面 · 执行输入"]
+    native --> win["Windows · C#<br/>UI Automation / Win32"]
+    native --> mac["macOS · Swift<br/>Accessibility / 系统事件"]
+    native -.->|回读界面或画面| feedback["结果核验与下一轮观察"]
+    feedback -.-> core
+```
+
+`look` 和 `do` 无需 Halcyon 额外调用模型。`run` 默认使用脱敏后的界面文字，`play` 和 `watch` 可使用本机助手采集的画面。下文以桌面任务为例说明一次操作如何完成。
+
 ## 桌面操作原理 · v5.1.1
 
 以打开论文为例，Halcyon 先读取当前窗口里的控件。浏览器可能同时返回一行名为 “View PDF” 的内容和其中的同名链接。知道链接地址后，程序可以直接选中链接，再检查地址栏是否进入目标页面。

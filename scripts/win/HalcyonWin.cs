@@ -1245,6 +1245,12 @@ static class Halcyon {
       foreach (Windows.Globalization.Language language in Windows.Media.Ocr.OcrEngine.AvailableRecognizerLanguages) { engine = Windows.Media.Ocr.OcrEngine.TryCreateFromLanguage(language); break; }
     return engine;
   }
+  // AsTask, AsBuffer and AsStream need a file that only the Windows SDK has, so these do their work with what every Windows has.
+  static T Wait<T>(Windows.Foundation.IAsyncOperation<T> work) {
+    for (Stopwatch clock = Stopwatch.StartNew(); work.Status == Windows.Foundation.AsyncStatus.Started; ) { if (clock.ElapsedMilliseconds > 30000) { work.Cancel(); throw new Oops("Windows did not answer"); } Thread.Sleep(2); }
+    return work.GetResults(); // throws the error if there was one
+  }
+  static Windows.Storage.Streams.IBuffer ToBuffer(byte[] bytes) { Windows.Storage.Streams.DataWriter w = new Windows.Storage.Streams.DataWriter(); w.WriteBytes(bytes); return w.DetachBuffer(); }
   static bool Sees() { try { return Engine() != null; } catch (Exception) { return false; } }
   /// One item per recognized line, split at wide gaps.
   static List<Item> Recognize(Shot s) {
@@ -1260,11 +1266,9 @@ static class Halcyon {
       using (Draw.Bitmap scaled = Resize(full, w, h)) pix = Pixels(scaled, 0, 0, w, h);
     }
     List<Item> found = new List<Item>();
-    using (Windows.Graphics.Imaging.SoftwareBitmap picture = Windows.Graphics.Imaging.SoftwareBitmap.CreateCopyFromBuffer(pix.AsBuffer(),
+    using (Windows.Graphics.Imaging.SoftwareBitmap picture = Windows.Graphics.Imaging.SoftwareBitmap.CreateCopyFromBuffer(ToBuffer(pix),
         Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, w, h, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied)) {
-      // On a pool thread, so waiting cannot deadlock a single-threaded apartment.
-      Func<Task<Windows.Media.Ocr.OcrResult>> start = delegate() { return engine.RecognizeAsync(picture).AsTask(); };
-      Windows.Media.Ocr.OcrResult result = Task.Run(start).GetAwaiter().GetResult();
+      Windows.Media.Ocr.OcrResult result = Wait<Windows.Media.Ocr.OcrResult>(engine.RecognizeAsync(picture));
       foreach (Windows.Media.Ocr.OcrLine line in result.Lines) {
         double height = 0;
         foreach (Windows.Media.Ocr.OcrWord word in line.Words) height = Math.Max(height, word.BoundingRect.Height);

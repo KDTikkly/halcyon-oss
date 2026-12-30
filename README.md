@@ -58,7 +58,7 @@ New-Item -ItemType Directory -Force "$HOME\.gemini\config\skills" | Out-Null; Co
 - 微信和企业微信（会封号），没有放行参数。
 - 听视频里的声音；没有字幕时只看画面。
 - **游戏模式（v0.3.0，`play`）**：支持无反作弊的桌面休闲/解谜/卡牌/策略/画布游戏（带 `0..1000` 网格抓屏、坐标点击、平滑拖拽、相对鼠标移动、硬件扫描码长按按键与桌面 `.lnk` 启动）。带反作弊的游戏（EasyAntiCheat、BattlEye、HoYoKProtect、ACE、Vanguard 等）会被直接拦截不发任何输入；毫秒级竞技对抗（FPS/MOBA）仍受视觉模型往返延迟限制。
-- **自动更新与版本要求（v0.3.0，`update`）**：可通过 `halcyon.py update` 从 GitHub Releases 原地更新技能（保留本地 `config.json` 与 `usage.json`），支持 `"auto_update": true` 自动拉取与 `min_version` 最低版本提醒/拦截。
+- **强制更新弹窗与自动更新（v0.3.1，`update`）**：默认开启 `require_latest: true`，运行发现 GitHub Releases 有新版本时会弹出置顶“立即更新 / 退出”对话框（选退出或无界面环境会以退出码 `4` 自动退出）；设 `"auto_update": true` 可自动升级，设 `"require_latest": false` 或 `HALCYON_NO_UPDATE_CHECK=1` 可暂缓提示（仍受 `min_version` 约束）。不会覆盖本地 `config.json` 与 `usage.json`。
 - 密码框、验证码、支付信息。
 - 发送、删除、付款、提交、上线、推送这类步骤会先停下，等你同意。在管理后台页面，保存、确定和开关也会先问。
 

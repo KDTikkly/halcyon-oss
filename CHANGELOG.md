@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.1 (2026-12-30)
+
+### Added
+- **强制更新弹窗与退出码 `4`**：默认启用 `require_latest: true`，检测到 `KDTikkly/halcyon-oss` GitHub Releases 有新版本时弹出系统置顶对话框（Windows `MessageBoxW` / macOS `osascript`）供用户点击「立即更新」或「退出」；拒绝、关闭或无界面环境下自动以退出码 `4`（`UPDATE_REQUIRED`）停止运行。
+- **`SKILL.md` 对话内更新卡片规范**：当命令返回退出码 `4` 时，在对话内渲染紧凑更新卡片引导用户更新。
+- 支持 `"require_latest": false` 开发者暂缓普通版本拦截（仍受 `min_version` 约束），并扩展 `tests/test_game.py` 覆盖弹窗同意/拒绝/暂缓分支。
+
 ## v0.3.0 (2026-12-30)
 
 ### Added

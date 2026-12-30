@@ -3,7 +3,7 @@
 A cheap model chooses the steps (run), or the calling agent does (look, do). Python 3.8+, no packages."""
 import argparse, base64, concurrent.futures, hashlib, io, json, os, queue, re, shutil, subprocess, sys, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request, zipfile
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 REPO = "KDTikkly/halcyon-oss"
 WIN, HERE = sys.platform == "win32", os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~/.halcyon"); BIN, CONFIG = os.path.join(HOME, "bin"), os.environ.get("HALCYON_CONFIG") or os.path.join(HOME, "config.json")
@@ -1287,26 +1287,47 @@ def apply_update(target_dir=None, repo=REPO):
     return latest, updated
 
 
+def prompt_update_dialog(cur, latest, must=False):
+    """Shows a native topmost update dialog (Update vs Exit). Returns True when user chooses Update."""
+    if os.environ.get("CI") or os.environ.get("HALCYON_NO_DIALOG"): return False
+    title = "Halcyon 需要更新"
+    msg = f"检测到 Halcyon 新版本 v{latest}（当前 v{cur}）。\n\n点击「是(Y)」立即更新并重新编译助手；\n点击「否(N)」将自动退出。"
+    try:
+        if WIN:
+            import ctypes
+            return ctypes.windll.user32.MessageBoxW(0, msg, title, 0x00040034) == 6  # MB_YESNO | MB_ICONWARNING | MB_TOPMOST
+        esc_msg = msg.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+        p = subprocess.run(["osascript", "-e", f'display dialog "{esc_msg}" with title "{title}" buttons {{"退出", "立即更新"}} default button "立即更新" with icon caution'], capture_output=True, text=True, timeout=60)
+        return p.returncode == 0 and "立即更新" in (p.stdout or "")
+    except Exception:
+        return False
+
+
 def maybe_enforce_update(mode):
     if mode in ("setup", "stop", "usage", "update") or os.environ.get("HALCYON_NO_UPDATE_CHECK"): return
     c = load(CONFIG)
-    if isinstance(c, dict) and c.get("auto_update") is False: return
+    if isinstance(c, dict) and c.get("require_latest") is False and c.get("auto_update") is False: return
     info = check_update(force=False)
     latest = info.get("latest") or ""
     if not latest or ver_tuple(latest) <= ver_tuple(__version__): return
     min_ver = info.get("min_version") or ""
     must = bool(min_ver and ver_tuple(__version__) < ver_tuple(min_ver))
+    enforce = must or (not isinstance(c, dict) or c.get("require_latest", True) is not False)
     if isinstance(c, dict) and c.get("auto_update") is True:
         print(f"发现新版本 v{latest}，正在自动更新…", file=sys.stderr, flush=True)
         try:
-            ver, _ = apply_update()
+            ver, _ = apply_update(); helper_path(force=True)
             print(f"✅ 已自动更新到 v{ver}，请重跑当前命令生效。", file=sys.stderr, flush=True)
-            raise Stop(0, f"已更新到 v{ver}，请重新执行命令。")
+            raise Stop(0, f"已自动更新到 v{ver}，请重新执行命令。")
         except Stop: raise
         except Exception as e:
-            if must: raise Stop(2, f"当前版本 v{__version__} 低于强制要求 v{min_ver}，自动更新失败：{e}。请手动运行 halcyon.py update。")
-    elif must:
-        raise Stop(2, f"当前版本 v{__version__} 低于最低要求 v{min_ver}，请先运行 halcyon.py update 更新到 v{latest}。")
+            if enforce: raise Stop(4, f"UPDATE_REQUIRED: 当前版本 v{__version__} 不是最新（最新 v{latest}），自动更新失败：{e}。请运行 halcyon.py update 完成强制更新。")
+    elif enforce:
+        if prompt_update_dialog(__version__, latest, must=must):
+            print(f"正在更新到 v{latest}…", file=sys.stderr, flush=True)
+            ver, _ = apply_update(); helper_path(force=True)
+            raise Stop(0, f"已更新到 v{ver}，请重新执行刚才的命令。")
+        raise Stop(4, f"UPDATE_REQUIRED: 当前版本 v{__version__} 不是最新（最新 v{latest}），已自动退出。请运行 halcyon.py update 完成强制更新。")
     else:
         print(f"ℹ️  发现 Halcyon 新版本 v{latest}（当前 v{__version__}），可运行 halcyon.py update 更新。", file=sys.stderr, flush=True)
 
@@ -1412,7 +1433,7 @@ def main():
     except Stop as s: code, msg = s.code, s.msg
     except KeyboardInterrupt: code, msg = 130, "已停止。"
     if h: msg = h.mask(msg)
-    if msg: print({0: "✅ ", 3: "⏸  ", 5: "❓ "}.get(code, "⛔ ") + msg)
+    if msg: print({0: "✅ ", 3: "⏸  ", 4: "⬆️  ", 5: "❓ "}.get(code, "⛔ ") + msg)
     if TAG.search(msg): print(HINT)
     if h:
         h.close()

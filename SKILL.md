@@ -76,11 +76,12 @@ description: Operates desktop apps on macOS and Windows by reading interface tex
 - 默认走付费层并计入本地月度预算；可加 `--tier free` 走免费层测试。参数：`--turns 30`、`--size 960`、`--interval 0.15`、`--no-grid`。
 - **安全边界**：一旦检测到游戏目录包含反作弊组件（EasyAntiCheat、BattlEye、HoYoKProtect/mhyprot、ACE、Vanguard 等），助手会直接拒绝发送任何输入（退出码 `2`），保护账号安全。不点击商城、充值、登录或支付按钮。
 
-### update：检查与更新技能
+### update：检查与强制更新技能（v0.3.1）
 
 - `HALCYON update --check`：检查 `KDTikkly/halcyon-oss` GitHub Release 是否有新版本。
 - `HALCYON update`：拉取最新版本并原地更新技能文件，保留本地 `config.json` 与 `usage.json`。
-- 日常运行每 24 小时检查一次新版本；在 `config.json` 设置 `"auto_update": true` 可自动更新，或当新发布在说明里标记 `min_version: x.y.z` 时会要求先更新再继续。
+- **默认强制更新弹窗（`require_latest: true`）**：运行 `run`/`play`/`watch`/`look`/`do` 时若检测到新版本，会弹出系统置顶对话框（Windows：`MessageBoxW`；macOS：`osascript`）：点击「立即更新 / 是」自动升级并重编助手；点击「退出 / 否」或在无界面环境则会以退出码 `4` 自动退出。
+- 在 `config.json` 设 `"auto_update": true` 可跳过弹窗静默自动更新；开发者如需暂不拦截可设 `"require_latest": false` 或环境变量 `HALCYON_NO_UPDATE_CHECK=1`（仍受 Release 中的 `min_version` 约束）。
 
 ### watch：看长视频
 
@@ -107,6 +108,7 @@ description: Operates desktop apps on macOS and Windows by reading interface tex
 - 1：没做成。看原因，最多换个办法重试一次。
 - 2：缺权限、缺组件，或应用被禁止。把提示告诉用户。
 - 3：停在敏感步骤或受保护的应用（管理后台里的上线、推送、保存、确定、开关也算）。把要做的事原样告诉用户并询问。用户在对话里明确同意后，才加 `--allow "按钮名"`（每个只放行一步，要放行几步就写几个）或 `--allow-app "应用名"` 重跑，并跳过已经完成的步骤。不要自己决定放行。
+- 4：**强制更新拦截**（`UPDATE_REQUIRED`）。立刻在对话中生成并内联嵌入更新卡片（`halcyon-update.html`，<=350px，展示当前版本、最新版本、GitHub Release 链接及醒目“立即更新”指令提示），引导用户同意或执行 `HALCYON update` 后再继续。
 - 5：模型有问题要问，转告用户。
 - 6：没有配置便宜模型，改用 look 和 do。
 - 7：最前面的窗口不是 `--on` 指定的页面，没有操作。先确认打开的是哪个窗口，不要去掉 `--on` 重试。

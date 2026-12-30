@@ -144,17 +144,33 @@ with tempfile.TemporaryDirectory() as t:
     check("apply_update updates allowed files and preserves config.json",
           ver == "0.9.9" and set(updated) == {"SKILL.md", "scripts/halcyon.py"} and open(os.path.join(skill_dir, "config.json"), encoding="utf-8").read() == '{"keep":true}')
 
-# 9. Mandatory min_version blocks when lower
+# 9. Mandatory update dialog & exit code 4 gating
 with tempfile.TemporaryDirectory() as t:
-    orig_upd, orig_cfg = h.UPDATE_FILE, h.CONFIG
+    orig_upd, orig_cfg, orig_dlg, orig_apply, orig_hp = h.UPDATE_FILE, h.CONFIG, h.prompt_update_dialog, h.apply_update, h.helper_path
     h.UPDATE_FILE = os.path.join(t, "update.json")
     h.CONFIG = os.path.join(t, "config.json")
     import time
+    applied = []
+    h.apply_update = lambda *a, **kw: (applied.append(True), ("9.9.9", ["SKILL.md"]))[1]
+    h.helper_path = lambda force=False: "/tmp/helper"
     with open(h.UPDATE_FILE, "w", encoding="utf-8") as f:
-        json.dump({"latest": "9.9.9", "min_version": "9.0.0", "checked_at": time.time()}, f)
+        json.dump({"latest": "9.9.9", "min_version": "", "checked_at": time.time()}, f)
     try:
-        check("min_version enforces update block", stop(h.maybe_enforce_update, "run") == 2)
+        # Decline default require_latest -> exit 4
+        h.prompt_update_dialog = lambda cur, lat, must=False: False
+        check("default require_latest declines with exit 4", stop(h.maybe_enforce_update, "run") == 4 and not applied)
+        # Accept -> calls apply_update and exits 0
+        h.prompt_update_dialog = lambda cur, lat, must=False: True
+        check("accepting update dialog runs apply_update and exits 0", stop(h.maybe_enforce_update, "run") == 0 and len(applied) == 1)
+        # Opt-out require_latest: false allows continuing when above min_version
+        with open(h.CONFIG, "w", encoding="utf-8") as f: json.dump({"require_latest": False}, f)
+        h.prompt_update_dialog = lambda cur, lat, must=False: False
+        check("require_latest false allows continuing without min_version", stop(h.maybe_enforce_update, "run") is None)
+        # min_version still enforces exit 4 even when require_latest is false
+        with open(h.UPDATE_FILE, "w", encoding="utf-8") as f:
+            json.dump({"latest": "9.9.9", "min_version": "9.0.0", "checked_at": time.time()}, f)
+        check("min_version still enforces exit 4 on decline", stop(h.maybe_enforce_update, "run") == 4)
     finally:
-        h.UPDATE_FILE, h.CONFIG = orig_upd, orig_cfg
+        h.UPDATE_FILE, h.CONFIG, h.prompt_update_dialog, h.apply_update, h.helper_path = orig_upd, orig_cfg, orig_dlg, orig_apply, orig_hp
 
 print("failed:", bad) if bad else print("game mode and updater hold"); sys.exit(bool(bad))

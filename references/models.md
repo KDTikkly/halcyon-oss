@@ -28,7 +28,7 @@
 - **智能路由规则**：
   - `run`（日常桌面操作）默认优先走 `free` 层；若未设置免费层 Key 或遇 `429` 限流/失败（冷却 60 秒），自动切到 `paid` 层。
   - `paid_modes`（默认 `["watch", "play"]`）与 `--send-picture`（当 `paid_for_pictures: true` 时）默认走 `paid` 层；可用 `--tier free` 手动指定走免费层。
-  - `"auto_update": true`：启用后当检测到 GitHub Releases 有新版本时自动拉取更新（默认仅提示；若 Release 说明包含 `min_version: x.y.z`，低于该版本的客户端会提示先运行 `halcyon.py update`）。
+  - 更新策略：默认 `require_latest: true`（检测到新版本时弹窗提示“立即更新 / 退出”，拒绝或无界面环境退出码 `4`）；设 `"auto_update": true` 可自动更新；设 `"require_latest": false` 或 `HALCYON_NO_UPDATE_CHECK=1` 可暂时关闭普通新版本拦截（Release `min_version` 仍生效）。
   - `hedge: false` 关闭并发竞速，避免同时请求多个模型造成多余开销；且任何情况下都不会从免费层并发竞速到付费层。
   - 运行 `run` / `watch` 时可用 `--tier auto|free|paid` 手动指定层级。
 - **本地月度预算上限**：

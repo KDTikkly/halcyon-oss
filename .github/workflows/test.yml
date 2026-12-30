@@ -5,23 +5,25 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: python tests/test_rules.py
       - run: python tests/test_privacy.py
+      - run: python tests/test_watch.py
       - run: python scripts/halcyon.py setup
       - run: python tests/smoke_windows.py
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: painted, path: "${{ runner.temp }}/painted.png", if-no-files-found: ignore }
+        with: { name: painted, path: "${{ runner.temp }}/painted*", if-no-files-found: ignore }
   mac:
     runs-on: macos-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - run: python3 tests/test_rules.py
       - run: python3 tests/test_privacy.py
+      - run: python3 tests/test_watch.py
       - run: swiftc -swift-version 5 -O scripts/mac/HalcyonMac.swift -o /tmp/halcyon-mac

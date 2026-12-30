@@ -1,6 +1,7 @@
 // Halcyon helper for macOS (protocol: ../PROTOCOL.md). Stays running for one task and works on apps through Accessibility, mostly in the background.
 // One JSON object per line in, one per line out. Element handles are kept, so an action needs no new read of the window.
 import AppKit
+import AVFoundation
 import ApplicationServices
 import Carbon
 import ScreenCaptureKit
@@ -367,6 +368,42 @@ func closer(_ i: CGImage, _ size: CGSize, _ s: Spot) -> Spot {
   guard n > 0, n <= 2, all.count == 3 * n, all[0..<n] == all[n..<2 * n], all[0..<n] == all[2 * n..<3 * n], all[0..<n].allSatisfy({ $0.isASCII }) else { return s } // all three must agree; symbols are often taken for some rare character
   return Spot(kind: "text", text: String(all[0..<n]), r: s.r, conf: 0.6)
 }
+/// A small grey copy, to tell whether a picture changed. 0 to 255 from the last one that was kept.
+var lastThumb: [UInt8]?
+func change(_ i: CGImage) -> (Double, [UInt8]) {
+  let t = grey(i, 48, 27); guard let l = lastThumb else { return (255, t) }
+  return (Double(zip(l, t).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(t.count), t)
+}
+var films: [String: (AVAssetImageGenerator, Double)] = [:]
+func film(_ path: String) throws -> (AVAssetImageGenerator, Double) {
+  if let f = films[path] { return f }
+  guard FileManager.default.fileExists(atPath: path) else { throw Oops(msg: "no such file") }
+  let a = AVURLAsset(url: URL(fileURLWithPath: path)), d = CMTimeGetSeconds(a.duration)
+  guard !a.tracks(withMediaType: .video).isEmpty, d.isFinite, d > 0 else { throw Oops(msg: "this computer cannot open this video") }
+  let g = AVAssetImageGenerator(asset: a); g.appliesPreferredTrackTransform = true; g.maximumSize = CGSize(width: 1920, height: 1920)
+  g.requestedTimeToleranceBefore = CMTime(seconds: 0.3, preferredTimescale: 600); g.requestedTimeToleranceAfter = CMTime(seconds: 0.3, preferredTimescale: 600)
+  films[path] = (g, d); return (g, d)
+}
+/// How much the picture differs at each of these seconds from the one before. Small pictures only, so it is quick.
+var lastSmall: [UInt8]?
+func scan(_ path: String, _ at: [Double]) throws -> [Double] {
+  let d = try film(path).1, g = AVAssetImageGenerator(asset: try film(path).0.asset); g.appliesPreferredTrackTransform = true; g.maximumSize = CGSize(width: 192, height: 192)
+  g.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600); g.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
+  return at.map { t in
+    guard let i = try? g.copyCGImage(at: CMTime(seconds: max(0, min(t, d - 0.05)), preferredTimescale: 600), actualTime: nil) else { return 0 }
+    let n = grey(i, 48, 27); defer { lastSmall = n }; guard let l = lastSmall else { return 0 }
+    return Double(zip(l, n).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(n.count)
+  }
+}
+/// One picture of a video. When it looks like the last kept one, only that is said.
+func still(_ path: String, _ at: Double, _ keep: Double) throws -> J {
+  let (g, d) = try film(path)
+  guard let i = try? g.copyCGImage(at: CMTime(seconds: max(0, min(at, d - 0.05)), preferredTimescale: 600), actualTime: nil) else { throw Oops(msg: "no picture at this time") }
+  let (c, t) = change(i); if c < keep { return ["same": true, "change": c] }
+  lastThumb = t; let size = CGSize(width: i.width, height: i.height)
+  shot = i; shotFrame = CGRect(origin: .zero, size: size); shotWindow = 0; spots = Array(try recognize(i, size).prefix(300))
+  return ["same": false, "change": c, "w": i.width, "h": i.height, "items": spots.map { ["kind": "text", "text": $0.text, "x": Int($0.r.minX), "y": Int($0.r.minY), "w": Int($0.r.width), "h": Int($0.r.height), "conf": $0.conf] as J }]
+}
 func see(_ file: String?) throws -> J {
   if let file { // a picture instead of a window, for tests; tap refuses it because no window matches
     guard let d = NSImage(contentsOfFile: file), let i = d.cgImage(forProposedRect: nil, context: nil, hints: nil) else { throw Oops(msg: "no such picture") }
@@ -389,11 +426,12 @@ func study(_ i: CGImage, _ r: CGRect, _ id: CGWindowID, _ title: String) throws 
   let small = icons(i, r.size, t).map { closer(i, r.size, $0) }
   shot = i; shotFrame = r; shotWindow = id
   spots = Array((Array(t.prefix(240)) + small).sorted { abs($0.r.midY - $1.r.midY) > 8 ? $0.r.midY < $1.r.midY : $0.r.minX < $1.r.minX })
-  return ["w": Int(r.width), "h": Int(r.height), "title": title, "items": spots.map { ["kind": $0.kind, "text": $0.text, "x": Int($0.r.minX), "y": Int($0.r.minY), "w": Int($0.r.width), "h": Int($0.r.height), "conf": ($0.conf * 100).rounded() / 100] as J }]
+  let (c, thumb) = change(i); lastThumb = thumb
+  return ["change": c, "w": Int(r.width), "h": Int(r.height), "title": title, "items": spots.map { ["kind": $0.kind, "text": $0.text, "x": Int($0.r.minX), "y": Int($0.r.minY), "w": Int($0.r.width), "h": Int($0.r.height), "conf": ($0.conf * 100).rounded() / 100] as J }]
 }
-func picture(_ hide: [Int], _ tags: [String: Int]) throws -> String {
+func picture(_ hide: [Int], _ tags: [String: Int], _ jpeg: Bool, _ most: Int) throws -> String {
   guard let i = shot else { throw Oops(msg: "use see first") }
-  let k = min(1, 1400 / max(shotFrame.width, shotFrame.height)) , w = Int(shotFrame.width * k), h = Int(shotFrame.height * k)
+  let k = min(1, CGFloat(max(200, most)) / max(shotFrame.width, shotFrame.height)) , w = Int(shotFrame.width * k), h = Int(shotFrame.height * k)
   guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw Oops(msg: "the window cannot be captured") }
   c.interpolationQuality = .high; c.draw(i, in: CGRect(x: 0, y: 0, width: w, height: h))
   func flip(_ r: CGRect) -> CGRect { CGRect(x: r.minX * k, y: CGFloat(h) - r.maxY * k, width: r.width * k, height: r.height * k) }
@@ -405,7 +443,7 @@ func picture(_ hide: [Int], _ tags: [String: Int]) throws -> String {
     let tag = CGRect(x: min(max(0, r.minX - 4), CGFloat(w) - CGFloat(tw) - 4), y: min(r.maxY - 4, CGFloat(h) - 12), width: CGFloat(tw) + 4, height: 12)
     c.setFillColor(red); c.fill(tag); c.textPosition = CGPoint(x: tag.minX + 2, y: tag.minY + 2.5); CTLineDraw(l, c)
   }
-  guard let out = c.makeImage(), let d = NSBitmapImageRep(cgImage: out).representation(using: .png, properties: [:]) else { throw Oops(msg: "the window cannot be captured") }
+  guard let out = c.makeImage(), let d = NSBitmapImageRep(cgImage: out).representation(using: jpeg ? .jpeg : .png, properties: jpeg ? [.compressionFactor: 0.75] : [:]) else { throw Oops(msg: "the window cannot be captured") }
   return d.base64EncodedString()
 }
 func tap(_ i: Any?, _ count: Int, _ right: Bool, _ climb: Bool) throws -> String {
@@ -508,7 +546,10 @@ while let l = readLine() {
     case "menu": r["out"] = try menu(q["path"] as? [String] ?? [])
     case "scroll": r["out"] = try scroll(q["dir"] as? String ?? "down", q["n"] == nil ? nil : try node(q["n"]))
     case "see": r.merge(try see(q["file"] as? String)) { $1 }
-    case "picture": r["png"] = try picture(q["hide"] as? [Int] ?? [], q["tags"] as? [String: Int] ?? [:])
+    case "picture": let jpeg = q["jpeg"] as? Bool ?? false; r[jpeg ? "jpg" : "png"] = try picture(q["hide"] as? [Int] ?? [], q["tags"] as? [String: Int] ?? [:], jpeg, q["max"] as? Int ?? 1400)
+    case "video": r["duration"] = try film(q["file"] as? String ?? "").1; lastThumb = nil; lastSmall = nil
+    case "scan": r["changes"] = try scan(q["file"] as? String ?? "", (q["at"] as? [NSNumber] ?? []).map(\.doubleValue))
+    case "still": r.merge(try still(q["file"] as? String ?? "", (q["at"] as? NSNumber)?.doubleValue ?? 0, (q["keep"] as? NSNumber)?.doubleValue ?? 0)) { $1 }
     case "tap": r["out"] = try tap(q["i"], q["count"] as? Int ?? 1, q["right"] as? Bool ?? false, q["climb"] as? Bool ?? false)
     default: throw Oops(msg: "unknown op")
     }

@@ -37,4 +37,22 @@ c, out = run("look", "--app", "WeChat", "--allow-app", "WeChat"); check("WeChat 
 c, out = run("look", "--app", "no-such-app"); check("an unknown app is reported", c == 1 and "no app named" in out)
 c, out = run("look", "--app", "explorer"); print("(Explorer, for information only)")
 subprocess.run(["taskkill", "/f", "/im", "notepad.exe"], capture_output=True)
+
+# A window that is only painted: nothing in it can be reached through UI Automation.
+here = os.path.dirname(os.path.abspath(__file__)); painted = os.path.join(tempfile.mkdtemp(), "PaintedApp.exe")
+net = os.path.join(os.environ["WINDIR"], "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe")
+print(subprocess.run([net, "/nologo", "/target:winexe", "/out:" + painted, "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", os.path.join(here, "PaintedApp.cs")], capture_output=True, text=True).stdout)
+p = subprocess.Popen([painted]); time.sleep(2)
+A = ("--app", "PaintedApp"); shot = os.path.join(os.environ.get("RUNNER_TEMP", tempfile.gettempdir()), "painted.png")
+c, out = run("look", *A, "--picture", shot); check("painted text is read", c == 0 and 'Seen "Next page"' in out and "ready" in out); check("a painted address is hidden", "fake.user" not in out and "[email-1]" in out)
+check("the marked picture is saved", os.path.exists(shot) and os.path.getsize(shot) > 2000)
+c, out = run("do", *A, steps=[{"do": "press", "label": "Next page"}]); check("a painted button is pressed", c == 0 and "page 2" in out)
+c, out = run("do", *A, steps=[{"do": "press", "label": "Delete"}]); check("a painted Delete asks first", c == 3 and "deleted" not in out)
+c, out = run("look", *A); icon = re.search(r"Icon at (\d+),(\d+).*\{(k\d+)\}", out); icons = re.findall(r"Icon at (\d+),(\d+).*?\{(k\d+)\}", out); print("icons:", icons)
+icon = next((i for i in icons if int(i[1]) > 45), None)  # below the title bar
+check("the icon is found", bool(icon))
+if icon:
+    c, o = run("do", *A, steps=[{"do": "press", "id": icon[2]}]); check("a nameless icon asks first", c == 3)
+    c, o = run("look", *A); c, o = run("do", *A, "--allow-icons", steps=[{"do": "press", "id": icon[2]}]); check("an allowed icon is pressed", c == 0 and "State: icon" in o)
+p.kill()
 print("failed:", failed) if failed else print("all passed"); sys.exit(bool(failed))

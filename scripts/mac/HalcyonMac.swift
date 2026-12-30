@@ -3,6 +3,8 @@
 import AppKit
 import ApplicationServices
 import Carbon
+import ScreenCaptureKit
+import Vision
 
 typealias J = [String: Any]
 struct Oops: Error { let msg: String; var via: String? = nil }
@@ -280,6 +282,160 @@ func scroll(_ dir: String, _ at: Node?) throws -> String {
   throw Oops(msg: "nothing scrolls that way; try key \(dir == "up" ? "pageup" : "pagedown")")
 }
 
+// MARK: seeing. For windows that list too few elements. The picture stays in memory; only `picture` gives it out.
+struct Spot { let kind, text: String; let r: CGRect; let conf: Double } // r in points from the window's top left corner
+var shot: CGImage?, spots: [Spot] = [], shotFrame = CGRect.zero, shotWindow: CGWindowID = 0
+/// The app's front normal window, as the window server knows it.
+func frontWindow() -> (CGWindowID, CGRect, String)? {
+  let l = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+  for w in l where (w[kCGWindowOwnerPID as String] as? pid_t) == pid && (w[kCGWindowAlpha as String] as? Double ?? 1) > 0 {
+    guard let b = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: b), r.width > 60, r.height > 40, let id = w[kCGWindowNumber as String] as? CGWindowID, (w[kCGWindowLayer as String] as? Int ?? 0) < 25 else { continue }
+    return (id, r, w[kCGWindowName as String] as? String ?? "")
+  }
+  return nil
+}
+func capture(_ id: CGWindowID, _ size: CGSize) throws -> CGImage {
+  guard CGPreflightScreenCaptureAccess() else { throw Oops(msg: "no screen recording permission") }
+  guard #available(macOS 14.0, *) else { throw Oops(msg: "the window cannot be captured") }
+  let s = DispatchSemaphore(value: 0); var out: CGImage?
+  SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: true) { c, _ in
+    guard let w = c?.windows.first(where: { $0.windowID == id }) else { s.signal(); return }
+    let f = SCContentFilter(desktopIndependentWindow: w), k = SCStreamConfiguration()
+    k.width = Int(size.width * 2); k.height = Int(size.height * 2); k.showsCursor = false; k.ignoreShadowsSingleWindow = true
+    SCScreenshotManager.captureImage(contentFilter: f, configuration: k) { i, _ in out = i; s.signal() }
+  }
+  guard s.wait(timeout: .now() + 6) == .success, let out else { throw Oops(msg: "the window cannot be captured") }
+  return out
+}
+/// A grey copy with one byte per pixel.
+func grey(_ i: CGImage, _ w: Int, _ h: Int) -> [UInt8] {
+  var b = [UInt8](repeating: 255, count: w * h)
+  b.withUnsafeMutableBytes { p in
+    guard let c = CGContext(data: p.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return }
+    c.interpolationQuality = .medium; c.draw(i, in: CGRect(x: 0, y: 0, width: w, height: h))
+  }
+  return b
+}
+func recognize(_ i: CGImage, _ size: CGSize) throws -> [Spot] {
+  let q = VNRecognizeTextRequest(); q.recognitionLevel = .accurate; q.usesLanguageCorrection = false; q.minimumTextHeight = 0
+  let have = (try? q.supportedRecognitionLanguages()) ?? []; q.recognitionLanguages = ["zh-Hans", "zh-Hant", "en-US", "ja-JP", "ko-KR"].filter(have.contains)
+  do { try VNImageRequestHandler(cgImage: i).perform([q]) } catch { throw Oops(msg: "no text recognition on this computer") }
+  func box(_ b: CGRect) -> CGRect { CGRect(x: b.minX * size.width, y: (1 - b.maxY) * size.height, width: b.width * size.width, height: b.height * size.height) }
+  return (q.results ?? []).flatMap { o -> [Spot] in
+    guard let t = o.topCandidates(1).first else { return [] }
+    let s = t.string, whole = box(o.boundingBox); var parts: [(String, CGRect)] = []
+    for w in s.split(separator: " ") { // split where the gap is wider than two line heights
+      let r = (try? t.boundingBox(for: w.startIndex..<w.endIndex)).flatMap { $0 }.map { box($0.boundingBox) } ?? whole
+      if let l = parts.last, r.minX - l.1.maxX <= 2 * whole.height { parts[parts.count - 1] = (l.0 + " " + w, l.1.union(r)) } else { parts.append((String(w), r)) }
+    }
+    return parts.filter { !$0.0.isEmpty }.map { Spot(kind: "text", text: clean($0.0, 300), r: $0.1, conf: Double(t.confidence)) }
+  }
+}
+/// Picture-like spots without text: edges, closed by a few points, then connected parts.
+func icons(_ i: CGImage, _ size: CGSize, _ texts: [Spot]) -> [Spot] {
+  let w = Int(size.width), h = Int(size.height), g = grey(i, w, h); if w < 20 || h < 20 { return [] }
+  var on = [Bool](repeating: false, count: w * h)
+  for y in 1..<(h - 1) { for x in 1..<(w - 1) { let p = y * w + x; if abs(Int(g[p + 1]) - Int(g[p - 1])) + abs(Int(g[p + w]) - Int(g[p - w])) > 40 { on[p] = true } } }
+  for t in texts { // text is known already
+    let r = t.r.insetBy(dx: -1, dy: -1).intersection(CGRect(x: 0, y: 0, width: w, height: h)); if r.isNull { continue }
+    for y in Int(r.minY)..<Int(r.maxY) { for x in Int(r.minX)..<Int(r.maxX) { on[y * w + x] = false } }
+  }
+  var seen = [Bool](repeating: false, count: w * h), out: [(CGRect, Double)] = [], stack: [Int] = []
+  for start in 0..<(w * h) where on[start] && !seen[start] {
+    var x0 = w, x1 = 0, y0 = h, y1 = 0, n = 0; seen[start] = true; stack = [start]
+    while let p = stack.popLast() {
+      let x = p % w, y = p / w; n += 1; x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y)
+      for yy in max(0, y - 3)...min(h - 1, y + 3) { for xx in max(0, x - 3)...min(w - 1, x + 3) { let k = yy * w + xx; if on[k] && !seen[k] { seen[k] = true; stack.append(k) } } }
+    }
+    let r = CGRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1), a = max(r.width / r.height, r.height / r.width)
+    if min(r.width, r.height) < 12 || max(r.width, r.height) > 72 || a > 2.5 { continue }
+    if texts.contains(where: { let c = $0.r.intersection(r); return !c.isNull && c.width * c.height > 0.2 * min(r.width * r.height, $0.r.width * $0.r.height) }) { continue }
+    out.append((r, Double(n) / Double(r.width * r.height)))
+  }
+  let inner = out.filter { o in out.filter { $0.0 != o.0 && o.0.contains($0.0) }.count < 3 && !out.contains { $0.0 != o.0 && $0.0.contains(o.0) } }
+  return inner.sorted { $0.1 > $1.1 }.prefix(60).map { Spot(kind: "icon", text: "", r: $0.0, conf: -1) }
+}
+/// Single characters, such as calculator keys, are missed in the whole picture. Look at each small spot alone, enlarged, on an even background.
+func closer(_ i: CGImage, _ size: CGSize, _ s: Spot) -> Spot {
+  let kx = CGFloat(i.width) / size.width, ky = CGFloat(i.height) / size.height, r = s.r.insetBy(dx: s.r.width * 0.17, dy: s.r.height * 0.17)
+  guard s.r.width >= 20, s.r.height >= 20, let cut = i.cropping(to: CGRect(x: r.minX * kx, y: r.minY * ky, width: r.width * kx, height: r.height * ky)),
+    let c = CGContext(data: nil, width: 480, height: 160, bitsPerComponent: 8, bytesPerRow: 480, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0) else { return s }
+  let edge = grey(cut, 24, 24)[0]; c.setFillColor(gray: CGFloat(edge) / 255, alpha: 1); c.fill(CGRect(x: 0, y: 0, width: 480, height: 160)); c.interpolationQuality = .high
+  let h = 100.0, w = h * r.width / r.height; for k in 0..<3 { c.draw(cut, in: CGRect(x: 160 + 72 * Double(k) - w / 2, y: 30, width: w, height: h)) } // three times: a row is read better than one character
+  guard let m = c.makeImage(), let t = try? recognize(m, CGSize(width: 480, height: 160)) else { return s }
+  let all = Array(t.map(\.text).joined().filter { !$0.isWhitespace }), n = all.count / 3
+  guard n > 0, n <= 2, all.count == 3 * n, all[0..<n] == all[n..<2 * n], all[0..<n] == all[2 * n..<3 * n], all[0..<n].allSatisfy({ $0.isASCII }) else { return s } // all three must agree; symbols are often taken for some rare character
+  return Spot(kind: "text", text: String(all[0..<n]), r: s.r, conf: 0.6)
+}
+func see(_ file: String?) throws -> J {
+  if let file { // a picture instead of a window, for tests; tap refuses it because no window matches
+    guard let d = NSImage(contentsOfFile: file), let i = d.cgImage(forProposedRect: nil, context: nil, hints: nil) else { throw Oops(msg: "no such picture") }
+    return try study(i, CGRect(x: 0, y: 0, width: i.width / 2, height: i.height / 2), 0, "")
+  }
+  guard let a = app, !a.isTerminated else { throw Oops(msg: "the app is not running") }
+  if NEVER.contains((a.bundleIdentifier ?? "").lowercased()) { throw Oops(msg: "this app must never be automated") }
+  spots = []; shot = nil
+  guard CGPreflightScreenCaptureAccess() else { throw Oops(msg: "no screen recording permission") }
+  // Stage Manager keeps other windows as thumbnails, and a hidden one is not on screen at all: neither can be read.
+  let real = (elem(attr(root, "AXFocusedWindow")) ?? windows().first).flatMap(rect)
+  func whole() -> Bool { guard let (_, r, _) = frontWindow() else { return false }; return real == nil || r.width > real!.width * 0.8 }
+  if !whole() { try toFront(); for _ in 0..<20 where !whole() { pause(60) }; pause(250) } // the window grows with an animation
+  guard let (id, r, title) = frontWindow() else { throw Oops(msg: "the window cannot be captured") }
+  return try study(try capture(id, r.size), r, id, title)
+}
+func study(_ i: CGImage, _ r: CGRect, _ id: CGWindowID, _ title: String) throws -> J {
+  var t = try recognize(i, r.size)
+  let odd = t.filter { $0.text.count <= 2 && $0.conf < 0.5 }; t.removeAll { x in odd.contains { $0.r == x.r } } // often a picture taken for a character
+  let small = icons(i, r.size, t).map { closer(i, r.size, $0) }
+  shot = i; shotFrame = r; shotWindow = id
+  spots = Array((Array(t.prefix(240)) + small).sorted { abs($0.r.midY - $1.r.midY) > 8 ? $0.r.midY < $1.r.midY : $0.r.minX < $1.r.minX })
+  return ["w": Int(r.width), "h": Int(r.height), "title": title, "items": spots.map { ["kind": $0.kind, "text": $0.text, "x": Int($0.r.minX), "y": Int($0.r.minY), "w": Int($0.r.width), "h": Int($0.r.height), "conf": ($0.conf * 100).rounded() / 100] as J }]
+}
+func picture(_ hide: [Int], _ tags: [String: Int]) throws -> String {
+  guard let i = shot else { throw Oops(msg: "use see first") }
+  let k = min(1, 1400 / max(shotFrame.width, shotFrame.height)) , w = Int(shotFrame.width * k), h = Int(shotFrame.height * k)
+  guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw Oops(msg: "the window cannot be captured") }
+  c.interpolationQuality = .high; c.draw(i, in: CGRect(x: 0, y: 0, width: w, height: h))
+  func flip(_ r: CGRect) -> CGRect { CGRect(x: r.minX * k, y: CGFloat(h) - r.maxY * k, width: r.width * k, height: r.height * k) }
+  c.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1)); for n in hide { guard spots.indices.contains(n) else { throw Oops(msg: "no such element") }; c.fill(flip(spots[n].r.insetBy(dx: -3, dy: -3))) }
+  let red = CGColor(red: 0.85, green: 0, blue: 0.1, alpha: 1), font = CTFontCreateWithName("Helvetica-Bold" as CFString, 10, nil)
+  for (n, s) in spots.enumerated() { guard let number = tags["\(n)"] else { continue }
+    let r = flip(s.r.insetBy(dx: -2, dy: -2)); c.setStrokeColor(red); c.setLineWidth(1); c.stroke(r)
+    let l = CTLineCreateWithAttributedString(NSAttributedString(string: "\(number)", attributes: [.font: font, .foregroundColor: NSColor.white])), tw = CTLineGetTypographicBounds(l, nil, nil, nil)
+    let tag = CGRect(x: min(max(0, r.minX - 4), CGFloat(w) - CGFloat(tw) - 4), y: min(r.maxY - 4, CGFloat(h) - 12), width: CGFloat(tw) + 4, height: 12)
+    c.setFillColor(red); c.fill(tag); c.textPosition = CGPoint(x: tag.minX + 2, y: tag.minY + 2.5); CTLineDraw(l, c)
+  }
+  guard let out = c.makeImage(), let d = NSBitmapImageRep(cgImage: out).representation(using: .png, properties: [:]) else { throw Oops(msg: "the window cannot be captured") }
+  return d.base64EncodedString()
+}
+func tap(_ i: Any?, _ count: Int, _ right: Bool, _ climb: Bool) throws -> String {
+  guard let i = i as? Int, spots.indices.contains(i), let old = shot else { throw Oops(msg: "no such element") }
+  let s = spots[i]; try toFront()
+  guard let (id, r, _) = frontWindow(), id == shotWindow, r == shotFrame else { throw Oops(msg: "stale") }
+  let new = try capture(id, r.size), w = Int(r.width), h = Int(r.height), a = grey(old, w, h), b = grey(new, w, h)
+  let q = s.r.intersection(CGRect(x: 0, y: 0, width: w, height: h)); var sum = 0, n = 0
+  if !q.isNull { for y in Int(q.minY)..<Int(q.maxY) { for x in Int(q.minX)..<Int(q.maxX) { sum += abs(Int(a[y * w + x]) - Int(b[y * w + x])); n += 1 } } }
+  if n == 0 || sum / n > 12 { throw Oops(msg: "stale") }
+  let p = CGPoint(x: r.minX + s.r.midX, y: r.minY + s.r.midY); var hit: AXUIElement?, owner: pid_t = 0
+  let top = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).first { w in
+    (w[kCGWindowAlpha as String] as? Double ?? 1) > 0 && (w[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) }?.contains(p) == true && (w[kCGWindowOwnerName as String] as? String) != "Window Server" }
+  guard (top?[kCGWindowNumber as String] as? CGWindowID) == id else { throw Oops(msg: "something else covers it") }
+  if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success, let hit, AXUIElementGetPid(hit, &owner) == .success {
+    if owner != pid { throw Oops(msg: "something else covers it") }
+    if text(attr(hit, "AXSubrole")) == "AXSecureTextField" { throw Oops(msg: "password field; the user must fill it") }
+    if !climb { var e: AXUIElement? = hit // the name the system knows counts as well as the one that was read
+      for _ in 0..<4 { guard let x = e else { break }
+        if ["AXWindow", "AXWebArea", "AXApplication"].contains(text(attr(x, "AXRole"))) { break }
+        if actions(x).contains("AXPress"), !labelOf(fetch(x)).isEmpty { throw Oops(msg: "inside", via: describe(x)) }
+        e = elem(attr(x, "AXParent")) } }
+  }
+  let was = CGEvent(source: nil)?.location, src = CGEventSource(stateID: .hidSystemState)
+  for n in 1...max(1, min(2, count)) { for t in right ? [CGEventType.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp] {
+    let ev = CGEvent(mouseEventSource: src, mouseType: t, mouseCursorPosition: p, mouseButton: right ? .right : .left); ev?.setIntegerValueField(.mouseEventClickState, value: Int64(n)); ev?.post(tap: .cghidEventTap); pause(30) } }
+  if let was { CGWarpMouseCursorPosition(was) }
+  return "clicked"
+}
+
 // MARK: keyboard
 let source = CGEventSource(stateID: .hidSystemState)
 let keys: [String: Int] = {
@@ -335,7 +491,7 @@ while let l = readLine() {
   var r: J = ["ok": true]
   do {
     switch op {
-    case "trusted": r["trusted"] = AXIsProcessTrusted()
+    case "trusted": r["trusted"] = AXIsProcessTrusted(); r["sees"] = CGPreflightScreenCaptureAccess()
     case "resolve": r.merge(try resolve(q["name"] as? String ?? "")) { $1 }
     case "browser": r["path"] = defaultBrowser() ?? ""
     case "open": r.merge(try open(q["path"] as? String ?? "", q["url"] as? String)) { $1 }
@@ -351,6 +507,9 @@ while let l = readLine() {
     case "key": try key(q["text"] as? String ?? ""); r["out"] = "pressed"
     case "menu": r["out"] = try menu(q["path"] as? [String] ?? [])
     case "scroll": r["out"] = try scroll(q["dir"] as? String ?? "down", q["n"] == nil ? nil : try node(q["n"]))
+    case "see": r.merge(try see(q["file"] as? String)) { $1 }
+    case "picture": r["png"] = try picture(q["hide"] as? [Int] ?? [], q["tags"] as? [String: Int] ?? [:])
+    case "tap": r["out"] = try tap(q["i"], q["count"] as? Int ?? 1, q["right"] as? Bool ?? false, q["climb"] as? Bool ?? false)
     default: throw Oops(msg: "unknown op")
     }
   } catch let e as Oops { r = ["ok": false, "out": e.msg]; if let v = e.via { r["via"] = v } } catch { r = ["ok": false, "out": "\(error)"] }

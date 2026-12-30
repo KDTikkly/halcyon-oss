@@ -57,12 +57,12 @@ New-Item -ItemType Directory -Force "$HOME\.gemini\config\skills" | Out-Null; Co
 
 - 微信和企业微信（会封号），没有放行参数。
 - 听视频里的声音；没有字幕时只看画面。
-- **游戏模式（v0.3.0，`play`）**：支持无反作弊的桌面休闲/解谜/卡牌/策略/画布游戏（带 `0..1000` 网格抓屏、坐标点击、平滑拖拽、相对鼠标移动、硬件扫描码长按按键与桌面 `.lnk` 启动）。带反作弊的游戏（EasyAntiCheat、BattlEye、HoYoKProtect、ACE、Vanguard 等）会被直接拦截不发任何输入；毫秒级竞技对抗（FPS/MOBA）仍受视觉模型往返延迟限制。
+- **游戏模式与 Skydive 策略（v0.4.0，`play` / `steer`）**：对齐 Skydive 实时视觉协作策略——支持 **User Wins** 即时让权（移动鼠标/按 `Esc` 立刻释放按键并退出，退出码 `8`）、上一帧/当前帧双帧对比、青色操作轨迹标记、坐标日志与低变化自动纠偏、`halcyon.py steer` 实时改向，以及默认 `"policy": "skydive"` 动作级拦截（可切 `"strict"`）。反作弊游戏（EasyAntiCheat、BattlEye、HoYoKProtect、ACE、Vanguard 等）与微信仍保持硬拦截不发任何输入。
 - **强制更新弹窗与自动更新（v0.3.1，`update`）**：默认开启 `require_latest: true`，运行发现 GitHub Releases 有新版本时会弹出置顶“立即更新 / 退出”对话框（选退出或无界面环境会以退出码 `4` 自动退出）；设 `"auto_update": true` 可自动升级，设 `"require_latest": false` 或 `HALCYON_NO_UPDATE_CHECK=1` 可暂缓提示（仍受 `min_version` 约束）。不会覆盖本地 `config.json` 与 `usage.json`。
 - 密码框、验证码、支付信息。
 - 发送、删除、付款、提交、上线、推送这类步骤会先停下，等你同意。在管理后台页面，保存、确定和开关也会先问。
 
-便宜模型的配置、双 Key 智能分流与月度预算上限见 `references/models.md`。
+便宜模型的配置、双 Key 智能分流、Skydive 策略与月度预算上限见 `references/models.md`；`v0.5.0` 通用 Harness / MCP / REST 与彻底后台零抢鼠标规划见 `ROADMAP.md`。
 
 ## 许可证
 

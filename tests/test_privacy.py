@@ -10,9 +10,10 @@ def check(name, ok):
 
 # --- hiding. All values below are invented.
 KEY = "sk-" + "a1B2" * 6
+AQKEY = "AQ." + "Ab8RN6I" + "xYz1234567890" * 3
 HIDE = [("Text \"ann.lee@example.com\"", "ann.lee@example.com"), ('Text "电话：13800138000"', "13800138000"), ('Text "+852 9123 4567"', "9123 4567"), ('Text "138 0013 8000"', "0013"), ('Text "Card 4111 1111 1111 1111"', "1111"),
         ('Text "4111111111111111"', "4111111111111111"), ('Text "11010519491231002X"', "19491231"), ('Text "A123456(3)"', "123456"), ('Text "您的验证码是 482913，请勿泄露"', "482913"), ('Text "482913 is your Example code"', "482913"),
-        ('Text "Verification code"\nText "773120"', "773120"), (f'Text "{KEY}"', KEY), ('TextField "手机" = "91234567"', "91234567")]
+        ('Text "Verification code"\nText "773120"', "773120"), (f'Text "{KEY}"', KEY), (f'Text "{AQKEY}"', AQKEY), ('TextField "手机" = "91234567"', "91234567")]
 SHOW = ['Text "1000000914"', 'Text "#46069154"', 'Text "2026-12-30 17:25"', 'Text "2026-12-30 2026-12-31"', 'Text "+250%"', 'Text "12,345,678.90"', 'Text "电话会议 2026-12-30"', 'Text "icon@2x.png"', 'Text "4111111111111112"', 'Button "验证码登录"', 'Text "$AAPL 278.12"', 'Text "1798622253915"']
 for t, v in HIDE: check("hide " + t, v not in h.Mask()(t))
 for t in SHOW: check("show " + t, h.Mask()(t) == t)

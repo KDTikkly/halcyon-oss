@@ -69,6 +69,7 @@ static class Win32 {
   [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint count, INPUT[] inputs, int size);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern short VkKeyScan(char c);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern uint MapVirtualKey(uint code, uint type);
@@ -733,6 +734,22 @@ static class Halcyon {
   // ---------- input ----------
   static uint userTick, ownFrom, ownTo;
   static bool sent;
+  static int ownX, ownY;
+  static bool ownCursor;
+  static bool UserWins() {
+    if ((Win32.GetAsyncKeyState(0x1B) & 0x8000) != 0) return true; // Esc always yields to the user
+    if (ownCursor) {
+      Win32.POINT p;
+      if (Win32.GetCursorPos(out p) && (Math.Abs(p.X - ownX) > 16 || Math.Abs(p.Y - ownY) > 16)) return true;
+    }
+    if (sent && UserIdle() < 250) return true;
+    return false;
+  }
+  static void CheckUserWins() { if (UserWins()) throw new Oops("user_wins"); }
+  static void MoveCursorOwn(int x, int y) {
+    Win32.SetCursorPos(x, y);
+    ownX = x; ownY = y; ownCursor = true;
+  }
   static void Pause(int ms) { Thread.Sleep(ms); }
   static uint LastInput() {
     Win32.LASTINPUTINFO i = new Win32.LASTINPUTINFO(); i.cbSize = 8;
@@ -938,7 +955,7 @@ static class Halcyon {
   }
   static void ClickXY(double x, double y, bool norm, int count, string button, int holdMs, bool restore) {
     Guard();
-    WaitIdle();
+    CheckUserWins();
     ToFront();
     IntPtr winH; Win32.RECT box;
     Win32.POINT at = ResolveWindowPoint(x, y, norm, out winH, out box);
@@ -948,9 +965,10 @@ static class Halcyon {
     int hold = Range(holdMs, 10, 2000);
     Win32.POINT was = new Win32.POINT(); bool have = restore && Win32.GetCursorPos(out was);
     try {
-      Win32.SetCursorPos(at.X, at.Y);
+      MoveCursorOwn(at.X, at.Y);
       Pause(20);
       for (int i = 0; i < n; i++) {
+        CheckUserWins();
         List<Win32.INPUT> d = new List<Win32.INPUT>(); d.Add(Mouse(down));
         Send(d);
         try { Pause(hold); }
@@ -962,12 +980,13 @@ static class Halcyon {
       }
       Pause(25);
     } finally {
+      ownCursor = false;
       if (have) Win32.SetCursorPos(was.X, was.Y);
     }
   }
   static void DragXY(double x1, double y1, double x2, double y2, bool norm, string button, int ms, int steps) {
     Guard();
-    WaitIdle();
+    CheckUserWins();
     ToFront();
     IntPtr h1, h2; Win32.RECT b1, b2;
     Win32.POINT p1 = ResolveWindowPoint(x1, y1, norm, out h1, out b1);
@@ -978,38 +997,51 @@ static class Halcyon {
     int dur = Range(ms, 40, 5000);
     int n = Range(steps, 4, 60);
     int stepDelay = Math.Max(5, dur / n);
-    Win32.SetCursorPos(p1.X, p1.Y);
-    Pause(30);
-    List<Win32.INPUT> d = new List<Win32.INPUT>(); d.Add(Mouse(down));
-    Send(d);
+    bool yielded = false;
+    Win32.POINT was = new Win32.POINT(); bool have = Win32.GetCursorPos(out was);
     try {
+      MoveCursorOwn(p1.X, p1.Y);
       Pause(30);
-      for (int i = 1; i <= n; i++) {
-        if (!InFront()) break;
-        int cx = p1.X + (int)Math.Round((double)(p2.X - p1.X) * i / n);
-        int cy = p1.Y + (int)Math.Round((double)(p2.Y - p1.Y) * i / n);
-        Win32.SetCursorPos(cx, cy);
-        Pause(stepDelay);
+      List<Win32.INPUT> d = new List<Win32.INPUT>(); d.Add(Mouse(down));
+      Send(d);
+      try {
+        Pause(30);
+        for (int i = 1; i <= n; i++) {
+          if (!InFront()) break;
+          if (UserWins()) { yielded = true; break; }
+          int cx = p1.X + (int)Math.Round((double)(p2.X - p1.X) * i / n);
+          int cy = p1.Y + (int)Math.Round((double)(p2.Y - p1.Y) * i / n);
+          MoveCursorOwn(cx, cy);
+          Pause(stepDelay);
+        }
+        Pause(30);
+      } finally {
+        List<Win32.INPUT> u = new List<Win32.INPUT>(); u.Add(Mouse(up));
+        try { SendAny(u); } catch (Oops) { }
       }
-      Pause(30);
     } finally {
-      List<Win32.INPUT> u = new List<Win32.INPUT>(); u.Add(Mouse(up));
-      try { SendAny(u); } catch (Oops) { }
+      ownCursor = false;
+      if (have && !yielded) Win32.SetCursorPos(was.X, was.Y);
     }
+    if (yielded) throw new Oops("user_wins");
   }
   static void MoveXY(double x, double y, bool norm) {
     Guard();
     Fair();
-    WaitIdle();
+    CheckUserWins();
     ToFront();
     IntPtr winH; Win32.RECT box;
     Win32.POINT at = ResolveWindowPoint(x, y, norm, out winH, out box);
-    Win32.SetCursorPos(at.X, at.Y);
-    Pause(15);
+    try {
+      MoveCursorOwn(at.X, at.Y);
+      Pause(15);
+    } finally {
+      ownCursor = false;
+    }
   }
   static void MoveRel(int dx, int dy, int steps, int ms) {
     Guard();
-    WaitIdle();
+    CheckUserWins();
     ToFront();
     int tx = Range(dx, -5000, 5000);
     int ty = Range(dy, -5000, 5000);
@@ -1019,6 +1051,7 @@ static class Halcyon {
     int sx = 0, sy = 0;
     for (int i = 1; i <= n; i++) {
       if (!InFront()) break;
+      CheckUserWins();
       int nx = (int)Math.Round((double)tx * i / n);
       int ny = (int)Math.Round((double)ty * i / n);
       List<Win32.INPUT> l = new List<Win32.INPUT>(); l.Add(MouseMoveRel(nx - sx, ny - sy));
@@ -1221,10 +1254,11 @@ static class Halcyon {
     }
     if (vks.Count == 0) throw new Oops("unknown key " + text);
     int hold = Range(ms, 20, 5000);
-    WaitIdle();
+    CheckUserWins();
     ToFront();
     if (PasswordFocused()) throw new Oops(SecretMsg);
     List<int> pressed = new List<int>();
+    bool yielded = false;
     try {
       foreach (int vk in vks) {
         List<Win32.INPUT> l = new List<Win32.INPUT>(); l.Add(MakeKey(vk, false, scan));
@@ -1234,6 +1268,7 @@ static class Halcyon {
       Stopwatch clock = Stopwatch.StartNew();
       while (clock.ElapsedMilliseconds < hold) {
         if (!InFront()) break;
+        if (UserWins()) { yielded = true; break; }
         long left = hold - clock.ElapsedMilliseconds;
         Pause((int)Math.Min(40L, Math.Max(1L, left)));
       }
@@ -1242,6 +1277,7 @@ static class Halcyon {
         try { List<Win32.INPUT> l = new List<Win32.INPUT>(); l.Add(MakeKey(pressed[i], true, scan)); SendAny(l); } catch (Oops) { }
       }
     }
+    if (yielded) throw new Oops("user_wins");
   }
 
   // ---------- menus and scrolling ----------
@@ -1694,7 +1730,7 @@ static class Halcyon {
     return Capture(h);
   }
   static int[] lastFrame;
-  static J Frame(int most, int quality, bool grid, bool fast) {
+  static J Frame(int most, int quality, bool grid, bool fast, J mark) {
     List<Win> ws = Guard();
     Win front;
     try { front = FrontWindow(ws); } catch (Oops) { ToFront(); front = FrontWindow(Guard()); }
@@ -1711,28 +1747,48 @@ static class Halcyon {
     string jpg;
     using (Draw.Bitmap full = ToBitmap(s.Pix, s.W, s.Ht))
     using (Draw.Bitmap small = Resize(full, w, h)) {
-      if (grid) {
-        using (Draw.Graphics g = Draw.Graphics.FromImage(small))
-        using (Draw.Pen pen = new Draw.Pen(Draw.Color.FromArgb(115, 255, 255, 255), 1))
-        using (Draw.SolidBrush bg = new Draw.SolidBrush(Draw.Color.FromArgb(165, 0, 0, 0)))
-        using (Draw.Font font = new Draw.Font("Arial", 10, Draw.FontStyle.Bold, Draw.GraphicsUnit.Pixel)) {
-          g.TextRenderingHint = Draw.Text.TextRenderingHint.SingleBitPerPixelGridFit;
-          for (int i = 1; i < 10; i++) {
-            int gx = (int)Math.Round(w * i / 10.0);
-            int gy = (int)Math.Round(h * i / 10.0);
-            g.DrawLine(pen, gx, 0, gx, h);
-            g.DrawLine(pen, 0, gy, w, gy);
+      if (grid || mark != null) {
+        using (Draw.Graphics g = Draw.Graphics.FromImage(small)) {
+          g.SmoothingMode = Draw.Drawing2D.SmoothingMode.AntiAlias;
+          if (grid) {
+            using (Draw.Pen pen = new Draw.Pen(Draw.Color.FromArgb(115, 255, 255, 255), 1))
+            using (Draw.SolidBrush bg = new Draw.SolidBrush(Draw.Color.FromArgb(165, 0, 0, 0)))
+            using (Draw.Font font = new Draw.Font("Arial", 10, Draw.FontStyle.Bold, Draw.GraphicsUnit.Pixel)) {
+              g.TextRenderingHint = Draw.Text.TextRenderingHint.SingleBitPerPixelGridFit;
+              for (int i = 1; i < 10; i++) {
+                int gx = (int)Math.Round(w * i / 10.0);
+                int gy = (int)Math.Round(h * i / 10.0);
+                g.DrawLine(pen, gx, 0, gx, h);
+                g.DrawLine(pen, 0, gy, w, gy);
+              }
+              for (int i = 1; i < 10; i++) {
+                string label = (i * 100).ToString(CultureInfo.InvariantCulture);
+                Draw.SizeF sz = g.MeasureString(label, font);
+                int tw = (int)Math.Ceiling(sz.Width) + 2, th = (int)Math.Ceiling(sz.Height);
+                int lx = Range((int)Math.Round(w * i / 10.0) - tw / 2, 0, Math.Max(0, w - tw));
+                g.FillRectangle(bg, lx, 2, tw, th);
+                g.DrawString(label, font, Draw.Brushes.Yellow, lx + 1, 2);
+                int ly = Range((int)Math.Round(h * i / 10.0) - th / 2, 0, Math.Max(0, h - th));
+                g.FillRectangle(bg, 2, ly, tw, th);
+                g.DrawString(label, font, Draw.Brushes.Yellow, 3, ly);
+              }
+            }
           }
-          for (int i = 1; i < 10; i++) {
-            string label = (i * 100).ToString(CultureInfo.InvariantCulture);
-            Draw.SizeF sz = g.MeasureString(label, font);
-            int tw = (int)Math.Ceiling(sz.Width) + 2, th = (int)Math.Ceiling(sz.Height);
-            int lx = Range((int)Math.Round(w * i / 10.0) - tw / 2, 0, Math.Max(0, w - tw));
-            g.FillRectangle(bg, lx, 2, tw, th);
-            g.DrawString(label, font, Draw.Brushes.Yellow, lx + 1, 2);
-            int ly = Range((int)Math.Round(h * i / 10.0) - th / 2, 0, Math.Max(0, h - th));
-            g.FillRectangle(bg, 2, ly, tw, th);
-            g.DrawString(label, font, Draw.Brushes.Yellow, 3, ly);
+          if (mark != null) {
+            string kind = Get(mark, "kind") as string ?? "click";
+            int mx = Range((int)Math.Round(Math.Max(0.0, Math.Min(1000.0, Number(mark, "x"))) / 1000.0 * Math.Max(0, w - 1)), 0, Math.Max(0, w - 1));
+            int my = Range((int)Math.Round(Math.Max(0.0, Math.Min(1000.0, Number(mark, "y"))) / 1000.0 * Math.Max(0, h - 1)), 0, Math.Max(0, h - 1));
+            using (Draw.Pen cp = new Draw.Pen(Draw.Color.FromArgb(230, 0, 235, 255), 3)) {
+              g.DrawEllipse(cp, mx - 10, my - 10, 20, 20);
+              g.DrawLine(cp, mx - 14, my, mx + 14, my);
+              g.DrawLine(cp, mx, my - 14, mx, my + 14);
+              if (kind == "drag") {
+                int mx2 = Range((int)Math.Round(Math.Max(0.0, Math.Min(1000.0, Number(mark, "x2"))) / 1000.0 * Math.Max(0, w - 1)), 0, Math.Max(0, w - 1));
+                int my2 = Range((int)Math.Round(Math.Max(0.0, Math.Min(1000.0, Number(mark, "y2"))) / 1000.0 * Math.Max(0, h - 1)), 0, Math.Max(0, h - 1));
+                g.DrawLine(cp, mx, my, mx2, my2);
+                g.DrawEllipse(cp, mx2 - 12, my2 - 12, 24, 24);
+              }
+            }
           }
         }
       }
@@ -1908,7 +1964,8 @@ static class Halcyon {
       case "drag": DragXY(Number(q, "x"), Number(q, "y"), Number(q, "x2"), Number(q, "y2"), !(Get(q, "norm") is bool) || (bool)Get(q, "norm"), Get(q, "button") as string ?? "left", Int(q, "ms", 250), Int(q, "steps", 16)); r["out"] = "dragged"; break;
       case "move": MoveXY(Number(q, "x"), Number(q, "y"), !(Get(q, "norm") is bool) || (bool)Get(q, "norm")); r["out"] = "moved"; break;
       case "move_rel": MoveRel(Int(q, "dx", 0), Int(q, "dy", 0), Int(q, "steps", 8), Int(q, "ms", 80)); r["out"] = "moved"; break;
-      case "frame": Merge(r, Frame(Int(q, "max", 960), Int(q, "quality", 75), !(Get(q, "grid") is bool) || (bool)Get(q, "grid"), !(Get(q, "fast") is bool) || (bool)Get(q, "fast"))); break;
+      case "user_active": r["active"] = UserWins(); break;
+      case "frame": Merge(r, Frame(Int(q, "max", 960), Int(q, "quality", 75), !(Get(q, "grid") is bool) || (bool)Get(q, "grid"), !(Get(q, "fast") is bool) || (bool)Get(q, "fast"), Get(q, "mark") as J)); break;
       case "menu": {
         List<string> path = new List<string>();
         System.Collections.IEnumerable list = Get(q, "path") as System.Collections.IEnumerable;

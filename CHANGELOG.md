@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.4.0 (2026-12-30)
+
+### Added & Changed
+- **Skydive 策略对齐（游戏模式 + 拦截策略）**：
+  - **User Wins 即时让权（退出码 `8`）**：Windows 助手 `HalcyonWin.cs` 新增 `GetAsyncKeyState(VK_ESCAPE)`、物理鼠标位移检测与 `user_active` 协议；用户动鼠标、按键或按 `Esc` 立刻释放所有按住的按键/鼠标并暂停。
+  - **双帧视觉对比与青色操作标记**：`frame` 新增 `mark` 叠加（青色十字/拖拽轨迹），`Player.play()` 每轮发送上一帧 + 当前帧、记录精确坐标动作日志，并在画面几乎无变化时给出纠偏提示。
+  - **运行中实时引导**：新增 `halcyon.py steer "新指示"`（`steer.jsonl`），可在游戏运行中途动态改向。
+  - **动作级拦截策略**：默认 `"policy": "skydive"`（聚焦高风险动作停下确认，保留 `WeChat` 与反作弊 `Fair()` 硬拦截），支持在 `config.json` 切换 `"policy": "strict"`。
+- **合并修复新版 `AQ.` Gemini API Key 与 Windows 环境变量回退读取**（含 `AQ\.[\w.-]{30,}` 隐私脱敏正则）。
+
+## v0.3.2 (2026-12-30)
+
+### Fixed
+- **新版 `AQ.` Gemini API Key 与 Windows 环境变量回退读取**：新增 `env_key()` 自动去除首尾空白/引号、过滤残留控制字符（如粘贴失败留下的 `0x16`），并在 Windows 上当进程环境变量缺失/过短/含控制字符时自动回退读取最新用户/系统注册表环境变量（无需重启宿主即可恢复）。
+- **隐私脱敏补全**：`PRIVATE` 密钥脱敏正则新增 `AQ\.[\w.-]{30,}` 规则，覆盖新版 Google AI Studio 密钥格式。
+
 ## v0.3.1 (2026-12-30)
 
 ### Added

@@ -50,13 +50,14 @@ No real input goes to an app with an anti-cheat in its folder: `this game has an
 | scan | file, at: [seconds..] | `changes`: for each second, how much the picture differs from the one before (0 to 255). Small pictures, no text recognition |
 | still | file, at, keep=0 | the picture at that second: `change`, `same`. When `change` is below `keep` only `same: true`; else it becomes the last capture, and `items` (text only), `w`, `h` are given |
 
-## Game Mode (v0.3.0)
+## Game Mode & Skydive Policy (v0.4.0)
 
-All game inputs still enforce `Fair()` (anti-cheat check) and `Guard()`, and always release held keys/buttons inside `finally`.
+All game inputs enforce `Fair()` (anti-cheat check), `Guard()`, and **User Wins** (moving mouse, pressing `Esc`, or typing immediately aborts and returns `user_wins`, releasing all held keys/buttons inside `finally`).
 
 | op | request | answer |
 |---|---|---|
-| frame | max=960, quality=75, grid=true, fast=true | `jpg` (base64 JPEG), `w`, `h`, `change` (0..255 vs previous frame), `title`. When `grid` is true, draws a `0..1000` coordinate grid with yellow 100..900 edge labels. `fast` uses `CopyFromScreen` when the target window is foreground (works on DirectX/OpenGL/Vulkan). |
+| user_active | | `active`: true when human input / `Esc` / mouse override is detected |
+| frame | max=960, quality=75, grid=true, fast=true, mark? | `jpg` (base64 JPEG), `w`, `h`, `change` (0..255 vs previous frame), `title`. Optional `mark`: `{"kind":"click","x":..,"y":..}` or `{"kind":"drag","x":..,"y":..,"x2":..,"y2":..}` draws a cyan last-action marker onto the frame |
 | click_xy | x, y, norm=true, count=1, button="left", hold_ms=30, restore=false | clicks normalized `(0..1000)` or window-pixel coordinates; refuses if covered by another window |
 | drag | x, y, x2, y2, norm=true, button="left", ms=250, steps=16 | smooth interpolated drag within the same front window |
 | move | x, y, norm=true | moves cursor to target position inside the front window |

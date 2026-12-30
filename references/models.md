@@ -18,6 +18,7 @@
     "key_env": "GEMINI_API_KEY",
     "models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.5-flash"]
   },
+  "policy": "skydive",
   "monthly_budget_usd": 10.0,
   "paid_modes": ["watch", "play"],
   "paid_for_pictures": true,

@@ -175,6 +175,12 @@ try:
         with open(h.USAGE, "w", encoding="utf-8") as f:
             json.dump({"month": "2020-01", "paid_usd": 99.0, "paid_calls": 50, "paid_in": 1, "paid_out": 1, "free_calls": 5, "free_tokens": 100, "by_model": {}}, f)
         check("month rollover resets usage", h.paid_spent() == 0.0 and h.load_usage()["paid_calls"] == 0 and h.load_usage()["month"] == h.month_key())
+
+        # 11. env_key strips quotes/spaces and rejects control characters
+        os.environ["MY_FREE"] = '  "AQ.test_key_value_1234567890"  '
+        check("env_key trims spaces and quotes", h.env_key("MY_FREE") == "AQ.test_key_value_1234567890")
+        os.environ["MY_FREE"] = "\x16"
+        check("env_key rejects control char", h.env_key("MY_FREE") == "")
 finally:
     restore_env()
 

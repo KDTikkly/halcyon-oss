@@ -22,17 +22,21 @@ def game_args(**k):
     ), **k})
 
 class FakeGameHelper:
-    def __init__(self, anticheat=False):
+    def __init__(self, anticheat=False, user_wins=False, change=25.0):
         self.did = []
         self.anticheat = anticheat
+        self.user_wins = user_wins
+        self.change = change
     def ask(self, q, wait=0):
         op = q["op"]
         self.did.append(q)
         if op == "trusted": return {"ok": True, "trusted": True, "sees": True}
         if op == "resolve": return {"ok": True, "path": "/games/GameApp.exe", "title": "GameApp", "name": "GameApp"}
         if op == "open": return {"ok": True, "pid": 123, "windows": 1}
-        if op == "frame": return {"ok": True, "jpg": "SlBH", "w": 800, "h": 600, "change": 25.0, "title": "GameApp"}
+        if op == "user_active": return {"ok": True, "active": False}
+        if op == "frame": return {"ok": True, "jpg": "SlBH", "w": 800, "h": 600, "change": self.change, "title": "GameApp"}
         if op in ("click_xy", "drag", "move", "move_rel", "hold", "key"):
+            if self.user_wins: return {"ok": False, "out": "user_wins"}
             if self.anticheat: return {"ok": False, "out": "this game has an anti-cheat, so no input is sent to it"}
             return {"ok": True, "out": "ok"}
         return {"ok": True, "out": "ok"}
@@ -101,18 +105,52 @@ with tempfile.TemporaryDirectory() as t:
     finally:
         h.HALT = orig_halt
 
-# 6. Safety refusals (read_only, WeChat, Settings, Slack)
+# 6. Safety & Skydive vs strict interception policy
 p_ro = make_player([], read_only=True)
 p_ro.path, p_ro.title = "/games/GameApp.exe", "GameApp"
 check("read-only blocks game input", not p_ro.run_step({"do": "click_xy", "x": 100, "y": 100})[0])
 
+# Strict policy keeps blanket CHAT/SETTINGS block
 p_chat = make_player([])
+p_chat.api["interception_policy"] = "strict"
 p_chat.path, p_chat.title, p_chat.name = "/apps/Slack.exe", "Slack", "Slack"
-check("game input blocked on chat app", stop(p_chat.run_step, {"do": "click_xy", "x": 100, "y": 100}) == 3)
+check("strict policy blocks game input on chat app", stop(p_chat.run_step, {"do": "click_xy", "x": 100, "y": 100}) == 3)
 
 p_set = make_player([])
+p_set.api["interception_policy"] = "strict"
 p_set.path, p_set.title, p_set.name = "/apps/Settings.exe", "System Settings", "Settings"
-check("game input blocked on settings app", stop(p_set.run_step, {"do": "hold", "text": "space", "ms": 200}) == 3)
+check("strict policy blocks game input on settings app", stop(p_set.run_step, {"do": "hold", "text": "space", "ms": 200}) == 3)
+
+# Skydive policy uses action-level review (risky=true pauses with exit 3) + User Wins (exit 8)
+p_sky = make_player([])
+p_sky.api["interception_policy"] = "skydive"
+p_sky.path, p_sky.title, p_sky.name = "/apps/GameApp.exe", "GameApp", "GameApp"
+check("skydive policy pauses on risky action with exit 3", stop(p_sky.run_step, {"do": "click_xy", "x": 100, "y": 100, "risky": True}) == 3)
+
+p_uw = make_player([[{"do": "click_xy", "x": 500, "y": 500}]], helper=FakeGameHelper(user_wins=True))
+check("user_wins yields control with exit 8", stop(p_uw.play) == 8)
+
+# Skydive 2-frame context, cyan marker, coordinate log, low-change warning & live steer
+with tempfile.TemporaryDirectory() as t:
+    orig_steer = h.STEER
+    h.STEER = os.path.join(t, "steer.jsonl")
+    try:
+        with open(h.STEER, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"t": 50.0, "text": "先拖蓝色方块"}) + "\n")
+        hlp2 = FakeGameHelper(change=0.2)
+        p2 = make_player([
+            [{"do": "drag", "x": 250, "y": 700, "x2": 750, "y2": 700, "ms": 300}],
+            [{"do": "done", "text": "ok"}],
+        ], helper=hlp2)
+        p2.began = 1.0
+        check("skydive play finishes turn 2", stop(p2.play) == 0)
+        frames = [q for q in hlp2.did if q["op"] == "frame"]
+        check("second frame includes cyan drag marker", len(frames) == 2 and "mark" not in frames[0] and frames[1].get("mark", {}).get("kind") == "drag")
+        check("coordinate log includes exact drag coords", "(250,700)->(750,700)" in "\n".join(p2.log))
+        check("second prompt includes 2 frames, steer, and low-change warning",
+              "Previous frame:" in p2.sent[1][1] and "LIVE USER STEER" in p2.sent[1][0] and "先拖蓝色方块" in p2.sent[1][0] and "barely changed" in p2.sent[1][0])
+    finally:
+        h.STEER = orig_steer
 
 p_wc = make_player([], app="WeChat")
 check("WeChat refused in play", stop(p_wc.play) == 2)

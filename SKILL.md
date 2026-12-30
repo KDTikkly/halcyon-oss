@@ -67,14 +67,16 @@ description: Operates desktop apps on macOS and Windows by reading interface tex
 - `run --send-picture` 会把画面发给便宜模型。涂黑可能有遗漏，只有用户在对话里明确同意后才能加。
 - 提示 no Screen Recording permission 时，请用户自己到“系统设置 → 隐私与安全性 → 屏幕录制”里打开，不要代为修改。
 
-### play：操作游戏与画布应用（v0.3.0）
+### play：操作游戏与画布应用（Skydive 策略，v0.4.0）
 
 `HALCYON play "目标任务" --app 应用名`
 
-- 针对**无反作弊**的桌面游戏、休闲/解谜/卡牌/策略/画布应用（以及桌面 `.lnk` 快捷方式启动器）。
-- 每轮截取带 `0..1000` 黄色坐标网格的窗口画面发给视觉模型，执行坐标点击（`click_xy`）、平滑拖拽（`drag`）、相对鼠标移动（`move_rel`）、硬件扫描码长按按键（`hold`）与短按（`key`）。
+- 采用 **Skydive 交互与视觉反馈策略**：
+  - **User Wins 即时接管**：运行中只要移动鼠标、按键或按 `Esc`，助手会立刻释放所有按住的按键/鼠标并以退出码 `8` 交还控制权。
+  - **双帧对比 + 青色操作标记 + 坐标日志**：每轮同时对比上一帧与当前帧，并在当前帧标出上一次点击/拖拽轨迹，画面几乎没变化时自动提示修正坐标。
+  - **运行中实时引导**：可随时调用 `HALCYON steer "新指示"` 在不中断任务的情况下调整策略。
+  - **动作级拦截（默认 `"policy": "skydive"`）**：不按应用类别一刀切，聚焦高风险动作（支付、商城、删除、发送、发布、密码/安全设置）停下确认（退出码 `3`），同时保留 `WeChat` 与反作弊（`Fair()`）硬拦截（退出码 `2`）。可在 `config.json` 切换 `"policy": "strict"` 恢复严格应用拦截。
 - 默认走付费层并计入本地月度预算；可加 `--tier free` 走免费层测试。参数：`--turns 30`、`--size 960`、`--interval 0.15`、`--no-grid`。
-- **安全边界**：一旦检测到游戏目录包含反作弊组件（EasyAntiCheat、BattlEye、HoYoKProtect/mhyprot、ACE、Vanguard 等），助手会直接拒绝发送任何输入（退出码 `2`），保护账号安全。不点击商城、充值、登录或支付按钮。
 
 ### update：检查与强制更新技能（v0.3.1）
 
@@ -112,6 +114,7 @@ description: Operates desktop apps on macOS and Windows by reading interface tex
 - 5：模型有问题要问，转告用户。
 - 6：没有配置便宜模型，改用 look 和 do。
 - 7：最前面的窗口不是 `--on` 指定的页面，没有操作。先确认打开的是哪个窗口，不要去掉 `--on` 重试。
+- 8：**用户接管（User Wins）**。检测到用户移动鼠标、按 `Esc` 或打字，已立即释放所有按键并暂停交还控制权。
 
 ## 规矩
 

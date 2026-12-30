@@ -1501,6 +1501,7 @@ static class Halcyon {
     r["items"] = items; r["w"] = s.W; r["h"] = s.Ht;
     return r;
   }
+  static int Range(int v, int low, int high) { return Math.Max(low, Math.Min(high, v)); }
   static double Number(J q, string key) { object v = Get(q, key); try { return v == null ? 0 : Convert.ToDouble(v, CultureInfo.InvariantCulture); } catch (Exception) { return 0; } }
   /// The last capture as a PNG, with the items in hide painted out and the items in tags framed and numbered.
   static string Picture(object hide, object tags, bool jpeg, int most) {

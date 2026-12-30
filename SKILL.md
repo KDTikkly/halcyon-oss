@@ -1,6 +1,6 @@
 ---
 name: halcyon
-description: Operates desktop apps on macOS and Windows by reading interface text - opens apps, clicks buttons, fills forms, runs menu commands and reports what is on screen. Use when the user asks to do something inside a desktop app (Finder, File Explorer, Notes, Settings, Lark, Slack, a browser window), or says 操作电脑、点一下、打开应用、填表、看看界面上写了什么. Don't use for web pages the built-in browser can handle, for tasks a command, API or MCP server can do, or for WeChat.
+description: Operates desktop apps on macOS and Windows by reading interface text, and answers questions about long video files - opens apps, clicks buttons, fills forms, runs menu commands and reports what is on screen. Use when the user asks to do something inside a desktop app (Finder, File Explorer, Notes, Settings, Lark, Slack, a browser window), or says 操作电脑、点一下、打开应用、填表、看看界面上写了什么、看视频、总结视频. Don't use for web pages the built-in browser can handle, for tasks a command, API or MCP server can do, or for WeChat.
 ---
 # Halcyon（翠鸟）
 
@@ -53,6 +53,18 @@ description: Operates desktop apps on macOS and Windows by reading interface tex
 - 没有名字的图标会以退出码 3 停下。要认图标时，`look --picture 文件.png` 会存一张标好编号的画面（识别到的个人信息已涂黑），你自己看图选编号。看完删掉这张图。告诉用户是哪个图标，用户同意后才加 `--allow-icons`。
 - `run --send-picture` 会把画面发给便宜模型。涂黑可能有遗漏，只有用户在对话里明确同意后才能加。
 - 提示 no Screen Recording permission 时，请用户自己到“系统设置 → 隐私与安全性 → 屏幕录制”里打开，不要代为修改。
+
+### watch：看长视频
+
+`HALCYON watch "想知道什么" 视频文件`
+
+- 先在本机快速扫一遍，找出画面突变的时刻，再把最多 300 个画面分段发给能看图的模型，记成带时间的要点，最后回答。模型觉得细节不够时，会自动回去细看那几段。
+- 需要配置能看图的便宜模型。**画面会发给这个模型**：识别到的邮箱、手机号等先涂黑，人脸、姓名和没识别出来的文字不会。第一次使用前先问用户同意。
+- 听不到声音。同名的 `.srt` 或 `.vtt` 字幕会自动读取，也可以用 `--subtitles` 指定。没有字幕时，要告诉用户答案只来自画面。
+- 只看一段：`--start 12:30 --end 15:00`。看得更细：`--frames 600`，更慢也更贵。
+- 可能追问时加 `--save 时间线.md`，之后用 `watch "新问题" --notes 时间线.md` 直接回答，不用重看。文件用完删掉。
+- 没有文件、要看一个窗口时：`watch "问题" --app 应用名 --minutes 10`，只看不操作。
+- 答案里的时间是看到变化的那一眼，可能差几秒。结果重要时，用 `--start` 和 `--end` 细看那一段核对。
 
 ## 限制和隐私
 

@@ -108,6 +108,7 @@ static class Halcyon {
   const string NeverMsg = "this app must never be automated"; // automation can get these accounts banned
   static readonly string[] Never = { "wechat", "weixin", "wechatappex", "wxwork", "wecom" };
   const string PasswordMsg = "password field; the user must fill it";
+  const string CheatMsg = "this game has an anti-cheat, so no input is sent to it";
   const string BusyMsg = "the user is busy at the computer; this step needs the focus and was not done";
   const string AdminMsg = "this app runs as administrator; Halcyon cannot read or control it unless it is run as administrator too";
   const string NoCaptureMsg = "the window cannot be captured";
@@ -718,7 +719,39 @@ static class Halcyon {
     if (!(sent && unchecked(last - ownFrom) <= unchecked(ownTo - ownFrom))) userTick = last;
     return unchecked(Win32.GetTickCount() - userTick);
   }
+  /// Games with one of these treat automated input as cheating. Nothing here hides from them: the helper sends no input at all.
+  static readonly string[] AntiCheat = { "easyanticheat", "battleye", "beclient", "beservice", "hoyokprotect", "mhyprot", "mhypbase", "anticheatexpert", "ace-base", "ace-guard", "gameguard", "tenprotect", "eaanticheat", "xigncode", "faceit", "vgk.sys", "vanguard", "ricochet", "neacsafe", "nethunt", "anticheat", "anti-cheat" };
+  static readonly HashSet<string> Shared = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "common", "steamapps", "program files", "program files (x86)", "windows", "system32", "windowsapps", "users", "desktop", "downloads", "documents", "games", "appdata", "local", "programs", "temp" };
+  static readonly Dictionary<string, string> guarded = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+  /// The anti-cheat found in the folder of a program or up to three folders above it, or "".
+  static string Protection(string exe) {
+    string found;
+    if (string.IsNullOrEmpty(exe)) return "";
+    if (guarded.TryGetValue(exe, out found)) return found;
+    found = "";
+    try {
+      DirectoryInfo d = new FileInfo(exe).Directory;
+      for (int up = 0; up < 4 && d != null && d.Parent != null && !Shared.Contains(d.Name) && found.Length == 0; up++, d = d.Parent)
+        try {
+          foreach (FileSystemInfo f in d.EnumerateFileSystemInfos()) {
+            string name = f.Name.ToLowerInvariant();
+            foreach (string a in AntiCheat) if (name.Contains(a)) { found = f.Name; break; }
+            if (found.Length > 0) break;
+          }
+        } catch (UnauthorizedAccessException) { } catch (IOException) { }
+    } catch (ArgumentException) { } catch (IOException) { } catch (UnauthorizedAccessException) { } catch (NotSupportedException) { }
+    guarded[exe] = found;
+    return found;
+  }
+  static void Fair() {
+    if (app == null) return;
+    foreach (int pid in new List<int>(app.Pids)) if (Protection(ProcOf(pid).Path).Length > 0) throw new Oops(CheatMsg);
+  }
   static void Send(List<Win32.INPUT> inputs) {
+    Fair();
+    SendAny(inputs);
+  }
+  static void SendAny(List<Win32.INPUT> inputs) { // releases must get through whatever happens
     UserIdle();
     uint from = unchecked(Win32.GetTickCount() - 16);
     uint done = Win32.SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf(typeof(Win32.INPUT)));
@@ -1245,12 +1278,44 @@ static class Halcyon {
       foreach (Windows.Globalization.Language language in Windows.Media.Ocr.OcrEngine.AvailableRecognizerLanguages) { engine = Windows.Media.Ocr.OcrEngine.TryCreateFromLanguage(language); break; }
     return engine;
   }
-  // AsTask, AsBuffer and AsStream need a file that only the Windows SDK has, so these do their work with what every Windows has.
+  // AsTask, AsBuffer and AsStream need a file that only the Windows SDK has, so these three do their work with what every Windows has.
   static T Wait<T>(Windows.Foundation.IAsyncOperation<T> work) {
     for (Stopwatch clock = Stopwatch.StartNew(); work.Status == Windows.Foundation.AsyncStatus.Started; ) { if (clock.ElapsedMilliseconds > 30000) { work.Cancel(); throw new Oops("Windows did not answer"); } Thread.Sleep(2); }
     return work.GetResults(); // throws the error if there was one
   }
   static Windows.Storage.Streams.IBuffer ToBuffer(byte[] bytes) { Windows.Storage.Streams.DataWriter w = new Windows.Storage.Streams.DataWriter(); w.WriteBytes(bytes); return w.DetachBuffer(); }
+  static byte[] ReadAll(Windows.Storage.Streams.IRandomAccessStream s) {
+    Windows.Storage.Streams.DataReader reader = new Windows.Storage.Streams.DataReader(s.GetInputStreamAt(0));
+    uint n = Wait<uint>(reader.LoadAsync((uint)s.Size)); byte[] bytes = new byte[n]; reader.ReadBytes(bytes); return bytes;
+  }
+  class Film { public Windows.Media.Editing.MediaComposition Scenes; public double Seconds; public int W, H; }
+  static readonly Dictionary<string, Film> films = new Dictionary<string, Film>(StringComparer.OrdinalIgnoreCase);
+  static Film OpenFilm(string path) {
+    Film f;
+    if (films.TryGetValue(path, out f)) return f;
+    if (!File.Exists(path)) throw new Oops("no such file");
+    try {
+      Windows.Storage.StorageFile file = Wait<Windows.Storage.StorageFile>(Windows.Storage.StorageFile.GetFileFromPathAsync(Path.GetFullPath(path)));
+      Windows.Media.Editing.MediaClip clip = Wait<Windows.Media.Editing.MediaClip>(Windows.Media.Editing.MediaClip.CreateFromFileAsync(file));
+      f = new Film(); f.Scenes = new Windows.Media.Editing.MediaComposition(); f.Scenes.Clips.Add(clip); f.Seconds = clip.OriginalDuration.TotalSeconds;
+      Windows.Media.MediaProperties.VideoEncodingProperties size = clip.GetVideoEncodingProperties();
+      double k = Math.Min(1.0, 1920.0 / Math.Max(1u, Math.Max(size.Width, size.Height)));
+      f.W = (int)(size.Width * k); f.H = (int)(size.Height * k);
+    } catch (Exception e) { throw new Oops("this computer cannot open this video: " + Clean(e.GetBaseException().Message, 120)); }
+    if (f.W < 2 || f.H < 2 || f.Seconds <= 0) throw new Oops("this computer cannot open this video");
+    films[path] = f; return f;
+  }
+  static Shot StillAt(string path, double at, int most) {
+    Film f = OpenFilm(path); double k = Math.Min(1.0, (double)most / Math.Max(f.W, f.H)); int w = Math.Max(48, (int)(f.W * k)), h = Math.Max(27, (int)(f.H * k)); TimeSpan when = TimeSpan.FromSeconds(Math.Max(0, Math.Min(at, f.Seconds - 0.05)));
+    try {
+      using (Windows.Graphics.Imaging.ImageStream found = Wait<Windows.Graphics.Imaging.ImageStream>(f.Scenes.GetThumbnailAsync(when, w, h, Windows.Media.Editing.VideoFramePrecision.NearestFrame)))
+      using (Stream s = new MemoryStream(ReadAll(found)))
+      using (Draw.Bitmap b = new Draw.Bitmap(s)) {
+        Shot shotNow = new Shot(); shotNow.H = IntPtr.Zero; shotNow.W = b.Width; shotNow.Ht = b.Height; shotNow.Pix = Pixels(b, 0, 0, b.Width, b.Height); return shotNow;
+      }
+    } catch (Oops) { throw; } catch (Exception) { throw new Oops("no picture at this time"); }
+  }
+  static double FilmSeconds(string path) { return OpenFilm(path).Seconds; }
   static bool Sees() { try { return Engine() != null; } catch (Exception) { return false; } }
   /// One item per recognized line, split at wide gaps.
   static List<Item> Recognize(Shot s) {
@@ -1298,6 +1363,8 @@ static class Halcyon {
   }
 #else
   static bool Sees() { return false; }
+  static Shot StillAt(string path, double at, int most) { throw new Oops("this computer cannot open this video"); }
+  static double FilmSeconds(string path) { throw new Oops("this computer cannot open this video"); }
   static List<Item> Recognize(Shot s) { throw new Oops(NoOcrMsg); }
 #endif
   static byte[] Grey(byte[] pix) {
@@ -1366,15 +1433,37 @@ static class Halcyon {
     }
     return sorted;
   }
-  static J See() {
+  /// A small grey copy, to tell whether a picture changed.
+  static int[] Thumb(Shot s) {
+    int[] t = new int[48 * 27];
+    for (int y = 0; y < 27; y++)
+      for (int x = 0; x < 48; x++) {
+        int sum = 0;
+        for (int k = 0; k < 16; k++) { // 16 points of each cell
+          int p = ((y * 4 + k / 4) * s.Ht / 108 * s.W + (x * 4 + k % 4) * s.W / 192) * 4;
+          sum += s.Pix[p] + s.Pix[p + 1] * 2 + s.Pix[p + 2];
+        }
+        t[y * 48 + x] = sum / 64;
+      }
+    return t;
+  }
+  static double Differ(int[] a, int[] b) { double d = 0; for (int i = 0; i < a.Length; i++) d += Math.Abs(a[i] - b[i]); return d / a.Length; }
+  static int[] lastThumb;
+  static J See(bool icons, int settle) {
     shot = null;
     Win front = FrontWindow(Guard());
     Shot s;
     try { s = Capture(front.H); } catch (Oops) { ToFront(); s = Capture(front.H); } // in front it can be copied from the screen
+    for (Stopwatch clock = Stopwatch.StartNew(); clock.ElapsedMilliseconds < settle; ) { // until an animation has ended
+      Pause(100);
+      Shot next = Capture(front.H); bool quiet = next.W == s.W && next.Ht == s.Ht && Differ(Thumb(s), Thumb(next)) < 0.4;
+      s = next; if (quiet) break;
+    }
+    int[] thumb = Thumb(s); double change = lastThumb == null ? 255 : Differ(lastThumb, thumb); lastThumb = thumb;
     List<Item> texts = ReadingOrder(Recognize(s));
     if (texts.Count > 300) texts.RemoveRange(300, texts.Count - 300);
     List<Item> all = new List<Item>(texts);
-    all.AddRange(Icons(s.Pix, s.W, s.Ht, texts));
+    if (icons) all.AddRange(Icons(s.Pix, s.W, s.Ht, texts));
     s.Items = ReadingOrder(all);
     shot = s;
     List<J> items = new List<J>();
@@ -1384,14 +1473,40 @@ static class Halcyon {
       items.Add(x);
     }
     J r = new J();
-    r["items"] = items; r["w"] = s.W; r["h"] = s.Ht; r["title"] = Clean(front.Title, 100);
+    r["change"] = Math.Round(change, 2); r["items"] = items; r["w"] = s.W; r["h"] = s.Ht; r["title"] = Clean(front.Title, 100);
     return r;
   }
+  static int[] lastSmall;
+  /// How much the picture differs at each of these seconds from the one before. Small pictures only, so it is quick.
+  static List<double> Scan(string path, object at) {
+    List<double> found = new List<double>(); System.Collections.IEnumerable list = at as System.Collections.IEnumerable;
+    if (list == null || at is string) throw new Oops("no times");
+    foreach (object t in list) {
+      int[] now;
+      try { now = Thumb(StillAt(path, Convert.ToDouble(t, CultureInfo.InvariantCulture), 192)); } catch (Oops e) { if (e.Message != "no picture at this time") throw; found.Add(0); continue; }
+      found.Add(lastSmall == null ? 0 : Math.Round(Differ(lastSmall, now), 2)); lastSmall = now;
+    }
+    return found;
+  }
+  /// One picture of a video. When it looks like the last kept one, only that is said.
+  static J Still(string path, double at, double keep) {
+    Shot s = StillAt(path, at, 1920); int[] thumb = Thumb(s); double change = lastThumb == null ? 255 : Differ(lastThumb, thumb);
+    J r = new J(); r["change"] = Math.Round(change, 2); r["same"] = change < keep;
+    if (change < keep) return r;
+    lastThumb = thumb; s.Items = ReadingOrder(Recognize(s));
+    if (s.Items.Count > 300) s.Items.RemoveRange(300, s.Items.Count - 300);
+    shot = s;
+    List<J> items = new List<J>();
+    foreach (Item i in s.Items) { J x = new J(); x["kind"] = i.Kind; x["text"] = i.Text; x["x"] = i.X; x["y"] = i.Y; x["w"] = i.W; x["h"] = i.H; x["conf"] = -1; items.Add(x); }
+    r["items"] = items; r["w"] = s.W; r["h"] = s.Ht;
+    return r;
+  }
+  static double Number(J q, string key) { object v = Get(q, key); try { return v == null ? 0 : Convert.ToDouble(v, CultureInfo.InvariantCulture); } catch (Exception) { return 0; } }
   /// The last capture as a PNG, with the items in hide painted out and the items in tags framed and numbered.
-  static string Picture(object hide, object tags) {
-    Guard();
+  static string Picture(object hide, object tags, bool jpeg, int most) {
+    if (shot == null || shot.H != IntPtr.Zero) Guard(); // a video belongs to no app
     if (shot == null) throw new Oops("use see first");
-    double k = Math.Min(1.0, 1400.0 / Math.Max(shot.W, shot.Ht));
+    double k = Math.Min(1.0, (double)Math.Max(200, most) / Math.Max(shot.W, shot.Ht));
     int w = Math.Max(1, (int)(shot.W * k)), h = Math.Max(1, (int)(shot.Ht * k));
     List<KeyValuePair<Item, string>> marks = new List<KeyValuePair<Item, string>>();
     J named = tags as J;
@@ -1430,7 +1545,12 @@ static class Halcyon {
           }
         }
         using (MemoryStream png = new MemoryStream()) {
-          small.Save(png, Draw.Imaging.ImageFormat.Png);
+          if (jpeg) {
+            using (Draw.Imaging.EncoderParameters how = new Draw.Imaging.EncoderParameters(1)) {
+              how.Param[0] = new Draw.Imaging.EncoderParameter(Draw.Imaging.Encoder.Quality, 80L);
+              small.Save(png, Array.Find(Draw.Imaging.ImageCodecInfo.GetImageEncoders(), delegate(Draw.Imaging.ImageCodecInfo c) { return c.MimeType == "image/jpeg"; }), how);
+            }
+          } else small.Save(png, Draw.Imaging.ImageFormat.Png);
           return Convert.ToBase64String(png.ToArray());
         }
       }
@@ -1518,8 +1638,14 @@ static class Halcyon {
         break;
       }
       case "scroll": r["out"] = Scroll(Get(q, "dir") as string ?? "down", Get(q, "n") == null ? null : NodeAt(Get(q, "n"))); break;
-      case "see": Merge(r, See()); break;
-      case "picture": r["png"] = Picture(Get(q, "hide"), Get(q, "tags")); break;
+      case "see": Merge(r, See(!(Get(q, "icons") is bool) || (bool)Get(q, "icons"), Range(Int(q, "settle", 0), 0, 5000))); break;
+      case "picture": {
+        bool jpeg = Get(q, "jpeg") is bool && (bool)Get(q, "jpeg");
+        r[jpeg ? "jpg" : "png"] = Picture(Get(q, "hide"), Get(q, "tags"), jpeg, Int(q, "max", 1400)); break;
+      }
+      case "video": r["duration"] = FilmSeconds(Get(q, "file") as string ?? ""); lastThumb = null; lastSmall = null; break;
+      case "scan": r["changes"] = Scan(Get(q, "file") as string ?? "", Get(q, "at")); break;
+      case "still": Merge(r, Still(Get(q, "file") as string ?? "", Number(q, "at"), Number(q, "keep"))); break;
       case "tap": r["out"] = TapItem(Get(q, "i"), Int(q, "count", 1), Get(q, "right") is bool && (bool)Get(q, "right"), Get(q, "climb") is bool && (bool)Get(q, "climb")); break;
       default: throw new Oops("unknown op");
     }

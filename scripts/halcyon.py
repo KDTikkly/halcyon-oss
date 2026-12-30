@@ -80,7 +80,7 @@ def helper_path(force=False):
     else:
         ready = os.path.join(HERE, "mac", "halcyon-mac")
         if not shutil.which("swiftc") or subprocess.run(["xcode-select", "-p"], capture_output=True).returncode:
-            if os.path.exists(ready): return ready
+            if os.path.exists(ready): shutil.copyfile(ready, tmp); os.chmod(tmp, 0o755); os.replace(tmp, out); return out  # downloads can lose the executable bit
             raise Stop(2, "需要苹果的命令行工具来编译界面助手，请先运行 xcode-select --install。")
         cmd = ["swiftc", "-swift-version", "5", "-O", source, "-o", tmp]
     print("首次使用，正在编译界面助手…", file=sys.stderr, flush=True)

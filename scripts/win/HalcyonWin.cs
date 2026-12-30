@@ -17,6 +17,11 @@ using Microsoft.Win32;
 using J = System.Collections.Generic.Dictionary<string, object>;
 using Rect = System.Windows.Rect;
 using Point = System.Windows.Point;
+using Draw = System.Drawing;
+#if OCR
+using System.Runtime.InteropServices.WindowsRuntime;
+using System.Threading.Tasks;
+#endif
 
 class Oops : Exception {
   public readonly string Via;
@@ -74,8 +79,15 @@ static class Win32 {
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder path, ref uint size);
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern int GetApplicationUserModelId(IntPtr process, ref uint length, StringBuilder id);
   [DllImport("advapi32.dll", SetLastError = true)] public static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+  [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr monitor, int type, out uint x, out uint y);
   [DllImport("advapi32.dll")] public static extern bool GetTokenInformation(IntPtr token, int cls, out uint info, int size, out int returned);
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
+  [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out RECT value, int size);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdc, uint flags);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
   [DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr ShellExecute(IntPtr hwnd, string verb, string file, string args, string dir, int show);
 }
 
@@ -89,6 +101,8 @@ class Node { public AutomationElement E; public string Role, Label; public bool 
 class Target { public string Path, Aumid, Name; public HashSet<string> Exes = new HashSet<string>(StringComparer.OrdinalIgnoreCase); public HashSet<int> Pids = new HashSet<int>(); }
 class Entry { public string Name, Aumid; }
 class MenuEntry { public AutomationElement E; public Info I; public string Key; }
+class Item { public string Kind = "text", Text = ""; public int X, Y, W, H; }
+class Shot { public IntPtr H; public Win32.RECT Box; public int W, Ht; public byte[] Pix; public List<Item> Items; } // Pix: BGRA, never written to disk
 
 static class Halcyon {
   const string NeverMsg = "this app must never be automated"; // automation can get these accounts banned
@@ -96,8 +110,11 @@ static class Halcyon {
   const string PasswordMsg = "password field; the user must fill it";
   const string BusyMsg = "the user is busy at the computer; this step needs the focus and was not done";
   const string AdminMsg = "this app runs as administrator; Halcyon cannot read or control it unless it is run as administrator too";
+  const string NoCaptureMsg = "the window cannot be captured";
+  const string NoOcrMsg = "no text recognition on this computer";
 
   static Target app;
+  static Shot shot; // the last capture of see
   static List<Node> nodes = new List<Node>();
   static List<string> lines = new List<string>(), menuTitles = new List<string>();
   static readonly Dictionary<int, Proc> procs = new Dictionary<int, Proc>(); // cleared on every request: pids are reused
@@ -458,7 +475,7 @@ static class Halcyon {
       }
       if (t.Pids.Count == 0) throw new Oops("the app did not start");
     }
-    app = t; nodes = new List<Node>(); lines = new List<string>();
+    app = t; nodes = new List<Node>(); lines = new List<string>(); shot = null;
     List<Win> ws;
     try { ws = Guard(); } catch (Oops) { app = null; throw; }
     int first = 0; foreach (int id in app.Pids) { first = id; break; }
@@ -720,14 +737,17 @@ static class Halcyon {
   }
   static void Tap(int vk) { List<Win32.INPUT> l = new List<Win32.INPUT>(); l.Add(VKey(vk, false)); l.Add(VKey(vk, true)); Send(l); }
 
+  static void WaitIdle() {
+    Stopwatch clock = Stopwatch.StartNew();
+    while (UserIdle() < 1000) { if (clock.ElapsedMilliseconds > 10000) throw new Oops(BusyMsg); Pause(150); }
+  }
   /// Taking focus while the user types sends their keys to the wrong app, so wait for a pause.
   static void ToFront() {
     List<Win> ws = Guard();
     if (InFront()) return;
     Win main = ws.Find(IsAppWindow) ?? ws.Find(delegate(Win w) { return !w.Menu; });
     if (main == null) throw new Oops("the app has no window");
-    Stopwatch clock = Stopwatch.StartNew();
-    while (UserIdle() < 1000) { if (clock.ElapsedMilliseconds > 10000) throw new Oops(BusyMsg); Pause(150); }
+    WaitIdle();
     IntPtr h = main.H;
     if (Win32.IsIconic(h)) Win32.ShowWindow(h, 9);
     IntPtr popup = Win32.GetLastActivePopup(h); // a modal dialog takes the focus for its owner
@@ -816,11 +836,15 @@ static class Halcyon {
     try { owner = AutomationElement.FromPoint(p).Current.ProcessId; } catch (Exception) { throw new Oops("something else covers it"); }
     if (owner != own && !app.Pids.Contains(owner)) throw new Oops("something else covers it");
     if (Banned(ProcOf(owner))) throw new Oops(NeverMsg);
+    MouseClick((int)p.X, (int)p.Y, count, right);
+  }
+  /// A real click at a point on screen; the pointer goes back afterwards.
+  static void MouseClick(int x, int y, int count, bool right) {
     bool swapped = Win32.GetSystemMetrics(23) != 0;
     uint down = right != swapped ? 0x0008u : 0x0002u, up = right != swapped ? 0x0010u : 0x0004u;
     Win32.POINT was; bool have = Win32.GetCursorPos(out was);
     try {
-      Win32.SetCursorPos((int)p.X, (int)p.Y);
+      Win32.SetCursorPos(x, y);
       for (int i = 0; i < count; i++) {
         List<Win32.INPUT> one = new List<Win32.INPUT>(); one.Add(Mouse(down)); one.Add(Mouse(up));
         Send(one); Pause(30);
@@ -1136,6 +1160,323 @@ static class Halcyon {
     throw new Oops("nothing scrolls that way; try key " + (dir == "up" ? "pageup" : "pagedown"));
   }
 
+  // ---------- seeing ----------
+  static Win32.RECT Visible(IntPtr h) {
+    Win32.RECT r = new Win32.RECT(); bool have = false;
+    try { have = Win32.DwmGetWindowAttribute(h, 9, out r, 16) == 0; } catch (DllNotFoundException) { } catch (EntryPointNotFoundException) { }
+    if ((!have || r.Right <= r.Left || r.Bottom <= r.Top) && !Win32.GetWindowRect(h, out r)) throw new Oops(NoCaptureMsg);
+    return r;
+  }
+  /// The window that look and front treat as the front one; a dialog stands before its owner.
+  static Win FrontWindow(List<Win> ws) {
+    Win main = ws.Find(delegate(Win w) { return IsAppWindow(w) && !Win32.IsIconic(w.H); }) ?? ws.Find(delegate(Win w) { return !w.Menu && !Win32.IsIconic(w.H); });
+    if (main == null) throw new Oops(NoCaptureMsg);
+    IntPtr popup = Win32.GetLastActivePopup(main.H);
+    return ws.Find(delegate(Win w) { return !w.Menu && w.H == popup && !Win32.IsIconic(w.H); }) ?? main;
+  }
+  /// A part of a bitmap as BGRA bytes, fully opaque: PrintWindow may leave the alpha channel empty.
+  static byte[] Pixels(Draw.Bitmap b, int x, int y, int w, int h) {
+    byte[] pix = new byte[w * h * 4];
+    Draw.Imaging.BitmapData d = b.LockBits(new Draw.Rectangle(x, y, w, h), Draw.Imaging.ImageLockMode.ReadOnly, Draw.Imaging.PixelFormat.Format32bppArgb);
+    try { for (int row = 0; row < h; row++) Marshal.Copy(new IntPtr(d.Scan0.ToInt64() + (long)row * d.Stride), pix, row * w * 4, w * 4); }
+    finally { b.UnlockBits(d); }
+    for (int i = 3; i < pix.Length; i += 4) pix[i] = 255;
+    return pix;
+  }
+  static Draw.Bitmap ToBitmap(byte[] pix, int w, int h) {
+    Draw.Bitmap b = new Draw.Bitmap(w, h, Draw.Imaging.PixelFormat.Format32bppArgb);
+    Draw.Imaging.BitmapData d = b.LockBits(new Draw.Rectangle(0, 0, w, h), Draw.Imaging.ImageLockMode.WriteOnly, Draw.Imaging.PixelFormat.Format32bppArgb);
+    try { for (int row = 0; row < h; row++) Marshal.Copy(pix, row * w * 4, new IntPtr(d.Scan0.ToInt64() + (long)row * d.Stride), w * 4); }
+    finally { b.UnlockBits(d); }
+    return b;
+  }
+  static Draw.Bitmap Resize(Draw.Bitmap from, int w, int h) {
+    Draw.Bitmap to = new Draw.Bitmap(w, h, Draw.Imaging.PixelFormat.Format32bppArgb);
+    using (Draw.Graphics g = Draw.Graphics.FromImage(to)) {
+      g.InterpolationMode = Draw.Drawing2D.InterpolationMode.HighQualityBicubic;
+      g.PixelOffsetMode = Draw.Drawing2D.PixelOffsetMode.HighQuality;
+      g.DrawImage(from, new Draw.Rectangle(0, 0, w, h));
+    }
+    return to;
+  }
+  static bool Flat(byte[] pix) {
+    for (int i = 4; i < pix.Length; i += 4) if (pix[i] != pix[0] || pix[i + 1] != pix[1] || pix[i + 2] != pix[2]) return false;
+    return true;
+  }
+  /// An old program that Windows enlarges: PrintWindow would give its small original, so places would not match.
+  static bool Enlarged(IntPtr h) {
+    try { uint x, y; return Win32.GetDpiForMonitor(Win32.MonitorFromWindow(h, 2), 0, out x, out y) == 0 && Win32.GetDpiForWindow(h) < x; }
+    catch (DllNotFoundException) { return false; } catch (EntryPointNotFoundException) { return false; }
+  }
+  /// The visible frame of one window, in memory only. PrintWindow also works when it is covered.
+  static Shot Capture(IntPtr h) {
+    Win32.RECT all;
+    if (Win32.IsIconic(h) || Win32.IsHungAppWindow(h) || !Win32.GetWindowRect(h, out all)) throw new Oops(NoCaptureMsg);
+    Shot s = new Shot(); s.H = h; s.Box = Visible(h);
+    s.W = s.Box.Right - s.Box.Left; s.Ht = s.Box.Bottom - s.Box.Top;
+    int ww = all.Right - all.Left, wh = all.Bottom - all.Top;
+    if (s.W <= 1 || s.Ht <= 1 || ww <= 1 || wh <= 1) throw new Oops(NoCaptureMsg);
+    using (Draw.Bitmap b = new Draw.Bitmap(ww, wh, Draw.Imaging.PixelFormat.Format32bppArgb)) {
+      bool ok;
+      using (Draw.Graphics g = Draw.Graphics.FromImage(b)) {
+        IntPtr dc = g.GetHdc();
+        try { ok = Win32.PrintWindow(h, dc, 2); } finally { g.ReleaseHdc(dc); } // 2: PW_RENDERFULLCONTENT
+      }
+      // The window rect includes invisible resize borders; cut down to the visible frame.
+      int x = Math.Max(0, s.Box.Left - all.Left), y = Math.Max(0, s.Box.Top - all.Top);
+      if (ok && !Enlarged(h) && x + s.W <= ww && y + s.Ht <= wh) s.Pix = Pixels(b, x, y, s.W, s.Ht);
+    }
+    if (s.Pix != null && !Flat(s.Pix)) return s;
+    if (Win32.GetForegroundWindow() != h) throw new Oops(NoCaptureMsg); // the screen would show some other window
+    try {
+      using (Draw.Bitmap b = new Draw.Bitmap(s.W, s.Ht, Draw.Imaging.PixelFormat.Format32bppArgb)) {
+        using (Draw.Graphics g = Draw.Graphics.FromImage(b)) g.CopyFromScreen(s.Box.Left, s.Box.Top, 0, 0, new Draw.Size(s.W, s.Ht));
+        s.Pix = Pixels(b, 0, 0, s.W, s.Ht);
+      }
+    } catch (System.ComponentModel.Win32Exception) { throw new Oops(NoCaptureMsg); }
+    return s;
+  }
+  static bool Cjk(char c) { return (c >= '\u2e80' && c <= '\u9fff') || (c >= '\uf900' && c <= '\ufaff') || (c >= '\uff00' && c <= '\uff60'); } // not Hangul: Korean has real spaces
+#if OCR
+  /// The recognizer of the user's languages, else any that is installed; null when there is none.
+  static Windows.Media.Ocr.OcrEngine Engine() {
+    Windows.Media.Ocr.OcrEngine engine = Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages();
+    if (engine == null)
+      foreach (Windows.Globalization.Language language in Windows.Media.Ocr.OcrEngine.AvailableRecognizerLanguages) { engine = Windows.Media.Ocr.OcrEngine.TryCreateFromLanguage(language); break; }
+    return engine;
+  }
+  static bool Sees() { try { return Engine() != null; } catch (Exception) { return false; } }
+  /// One item per recognized line, split at wide gaps.
+  static List<Item> Recognize(Shot s) {
+    Windows.Media.Ocr.OcrEngine engine = Engine();
+    if (engine == null) throw new Oops(NoOcrMsg);
+    // Small text is read badly: twice the size when the engine takes it, smaller only when it must.
+    int max = (int)Windows.Media.Ocr.OcrEngine.MaxImageDimension, longest = Math.Max(s.W, s.Ht);
+    double k = longest * 2 <= max ? 2 : longest <= max ? 1 : (double)max / longest;
+    int w = s.W, h = s.Ht; byte[] pix = s.Pix;
+    if (k != 1) {
+      w = Math.Max(1, (int)(s.W * k)); h = Math.Max(1, (int)(s.Ht * k));
+      using (Draw.Bitmap full = ToBitmap(s.Pix, s.W, s.Ht))
+      using (Draw.Bitmap scaled = Resize(full, w, h)) pix = Pixels(scaled, 0, 0, w, h);
+    }
+    List<Item> found = new List<Item>();
+    using (Windows.Graphics.Imaging.SoftwareBitmap picture = Windows.Graphics.Imaging.SoftwareBitmap.CreateCopyFromBuffer(pix.AsBuffer(),
+        Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, w, h, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied)) {
+      // On a pool thread, so waiting cannot deadlock a single-threaded apartment.
+      Func<Task<Windows.Media.Ocr.OcrResult>> start = delegate() { return engine.RecognizeAsync(picture).AsTask(); };
+      Windows.Media.Ocr.OcrResult result = Task.Run(start).GetAwaiter().GetResult();
+      foreach (Windows.Media.Ocr.OcrLine line in result.Lines) {
+        double height = 0;
+        foreach (Windows.Media.Ocr.OcrWord word in line.Words) height = Math.Max(height, word.BoundingRect.Height);
+        StringBuilder text = new StringBuilder();
+        double left = 0, top = 0, right = 0, bottom = 0;
+        foreach (Windows.Media.Ocr.OcrWord word in line.Words) {
+          var r = word.BoundingRect;
+          if (word.Text.Length == 0) continue;
+          if (text.Length > 0 && r.X - right > 2 * height) { AddText(found, s, text.ToString(), left / k, top / k, right / k, bottom / k); text.Length = 0; }
+          if (text.Length == 0) { left = r.X; top = r.Y; right = r.X + r.Width; bottom = r.Y + r.Height; }
+          else {
+            if (!(Cjk(text[text.Length - 1]) && Cjk(word.Text[0]))) text.Append(' ');
+            left = Math.Min(left, r.X); top = Math.Min(top, r.Y); right = Math.Max(right, r.X + r.Width); bottom = Math.Max(bottom, r.Y + r.Height);
+          }
+          text.Append(word.Text);
+        }
+        if (text.Length > 0) AddText(found, s, text.ToString(), left / k, top / k, right / k, bottom / k);
+      }
+    }
+    return found;
+  }
+  static void AddText(List<Item> found, Shot s, string text, double left, double top, double right, double bottom) {
+    Item i = new Item(); i.Text = Clean(text, 300);
+    i.X = Math.Max(0, (int)Math.Floor(left)); i.Y = Math.Max(0, (int)Math.Floor(top));
+    i.W = Math.Min(s.W, (int)Math.Ceiling(right)) - i.X; i.H = Math.Min(s.Ht, (int)Math.Ceiling(bottom)) - i.Y;
+    if (i.Text.Length > 0 && i.W > 0 && i.H > 0) found.Add(i);
+  }
+#else
+  static bool Sees() { return false; }
+  static List<Item> Recognize(Shot s) { throw new Oops(NoOcrMsg); }
+#endif
+  static byte[] Grey(byte[] pix) {
+    byte[] g = new byte[pix.Length / 4];
+    for (int i = 0; i < g.Length; i++) g[i] = (byte)((pix[i * 4] * 114 + pix[i * 4 + 1] * 587 + pix[i * 4 + 2] * 299) / 1000);
+    return g;
+  }
+  static bool Inside(Item a, Item b) { return a.X >= b.X && a.Y >= b.Y && a.X + a.W <= b.X + b.W && a.Y + a.H <= b.Y + b.H; }
+  /// Picture-like spots without text: edges, closed by about 3 units, then connected parts.
+  static List<Item> Icons(byte[] pix, int w, int h, List<Item> texts) {
+    List<Item> found = new List<Item>();
+    if (w < 20 || h < 20) return found;
+    byte[] g = Grey(pix);
+    bool[] on = new bool[w * h]; // an edge pixel that no part has taken yet
+    for (int y = 1; y < h - 1; y++)
+      for (int x = 1, p = y * w + 1; x < w - 1; x++, p++) on[p] = Math.Abs(g[p + 1] - g[p - 1]) + Math.Abs(g[p + w] - g[p - w]) > 40;
+    foreach (Item t in texts) // text is known already
+      for (int y = Math.Max(0, t.Y - 1); y < Math.Min(h, t.Y + t.H + 1); y++)
+        for (int x = Math.Max(0, t.X - 1); x < Math.Min(w, t.X + t.W + 1); x++) on[y * w + x] = false;
+    List<KeyValuePair<double, Item>> parts = new List<KeyValuePair<double, Item>>();
+    Stack<int> stack = new Stack<int>();
+    for (int start = 0; start < on.Length; start++) {
+      if (!on[start]) continue;
+      int x0 = w, x1 = 0, y0 = h, y1 = 0, n = 0;
+      on[start] = false; stack.Push(start);
+      while (stack.Count > 0) {
+        int p = stack.Pop(), x = p % w, y = p / w; n++;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        for (int yy = Math.Max(0, y - 3), yl = Math.Min(h - 1, y + 3); yy <= yl; yy++)
+          for (int xx = Math.Max(0, x - 3), xl = Math.Min(w - 1, x + 3); xx <= xl; xx++) { int q = yy * w + xx; if (on[q]) { on[q] = false; stack.Push(q); } }
+      }
+      Item r = new Item(); r.Kind = "icon"; r.X = x0; r.Y = y0; r.W = x1 - x0 + 1; r.H = y1 - y0 + 1;
+      int small = Math.Min(r.W, r.H), big = Math.Max(r.W, r.H);
+      if (small < 12 || big > 72 || big > 2.5 * small) continue;
+      if (texts.Exists(delegate(Item t) {
+        int cw = Math.Min(t.X + t.W, r.X + r.W) - Math.Max(t.X, r.X), ch = Math.Min(t.Y + t.H, r.Y + r.H) - Math.Max(t.Y, r.Y);
+        return cw > 0 && ch > 0 && cw * ch > 0.2 * Math.Min(r.W * r.H, t.W * t.H);
+      })) continue;
+      parts.Add(new KeyValuePair<double, Item>((double)n / (r.W * r.H), r));
+    }
+    // A part that holds many parts is a container; a part inside another one belongs to it.
+    List<KeyValuePair<double, Item>> single = parts.FindAll(delegate(KeyValuePair<double, Item> a) {
+      int held = 0;
+      foreach (KeyValuePair<double, Item> b in parts) if (b.Value != a.Value && Inside(b.Value, a.Value) && ++held >= 3) return false;
+      return true;
+    });
+    List<KeyValuePair<double, Item>> outer = new List<KeyValuePair<double, Item>>();
+    for (int i = 0; i < single.Count; i++) {
+      Item a = single[i].Value; bool held = false;
+      for (int j = 0; j < single.Count && !held; j++) held = j != i && Inside(a, single[j].Value) && (j < i || !Inside(single[j].Value, a));
+      if (!held) outer.Add(single[i]);
+    }
+    outer.Sort(delegate(KeyValuePair<double, Item> a, KeyValuePair<double, Item> b) { return b.Key.CompareTo(a.Key); });
+    for (int i = 0; i < outer.Count && i < 60; i++) found.Add(outer[i].Value);
+    return found;
+  }
+  /// Top to bottom, then left to right; middles within 8 units count as one row.
+  static List<Item> ReadingOrder(List<Item> items) {
+    items.Sort(delegate(Item a, Item b) { return (a.Y * 2 + a.H).CompareTo(b.Y * 2 + b.H); });
+    List<Item> sorted = new List<Item>();
+    for (int i = 0, j; i < items.Count; i = j) {
+      for (j = i + 1; j < items.Count && (items[j].Y * 2 + items[j].H) - (items[i].Y * 2 + items[i].H) <= 16; j++) { }
+      List<Item> row = items.GetRange(i, j - i);
+      row.Sort(delegate(Item a, Item b) { return a.X.CompareTo(b.X); });
+      sorted.AddRange(row);
+    }
+    return sorted;
+  }
+  static J See() {
+    shot = null;
+    Win front = FrontWindow(Guard());
+    Shot s;
+    try { s = Capture(front.H); } catch (Oops) { ToFront(); s = Capture(front.H); } // in front it can be copied from the screen
+    List<Item> texts = ReadingOrder(Recognize(s));
+    if (texts.Count > 300) texts.RemoveRange(300, texts.Count - 300);
+    List<Item> all = new List<Item>(texts);
+    all.AddRange(Icons(s.Pix, s.W, s.Ht, texts));
+    s.Items = ReadingOrder(all);
+    shot = s;
+    List<J> items = new List<J>();
+    foreach (Item i in s.Items) {
+      J x = new J();
+      x["kind"] = i.Kind; x["text"] = i.Text; x["x"] = i.X; x["y"] = i.Y; x["w"] = i.W; x["h"] = i.H; x["conf"] = -1;
+      items.Add(x);
+    }
+    J r = new J();
+    r["items"] = items; r["w"] = s.W; r["h"] = s.Ht; r["title"] = Clean(front.Title, 100);
+    return r;
+  }
+  /// The last capture as a PNG, with the items in hide painted out and the items in tags framed and numbered.
+  static string Picture(object hide, object tags) {
+    Guard();
+    if (shot == null) throw new Oops("use see first");
+    double k = Math.Min(1.0, 1400.0 / Math.Max(shot.W, shot.Ht));
+    int w = Math.Max(1, (int)(shot.W * k)), h = Math.Max(1, (int)(shot.Ht * k));
+    List<KeyValuePair<Item, string>> marks = new List<KeyValuePair<Item, string>>();
+    J named = tags as J;
+    if (tags != null && named == null) throw new Oops("no such element");
+    if (named != null)
+      foreach (KeyValuePair<string, object> t in named) {
+        int at;
+        if (!int.TryParse(t.Key, NumberStyles.None, CultureInfo.InvariantCulture, out at) || at >= shot.Items.Count || !(t.Value is int)) throw new Oops("no such element");
+        marks.Add(new KeyValuePair<Item, string>(shot.Items[at], ((int)t.Value).ToString(CultureInfo.InvariantCulture)));
+      }
+    using (Draw.Bitmap full = ToBitmap(shot.Pix, shot.W, shot.Ht)) {
+      // Painted before scaling, so nothing hidden reaches the smaller picture. A bad index must not pass silently.
+      System.Collections.IEnumerable list = hide as System.Collections.IEnumerable;
+      if (hide != null && (list == null || hide is string)) throw new Oops("no such element");
+      if (list != null)
+        using (Draw.Graphics g = Draw.Graphics.FromImage(full))
+          foreach (object o in list) {
+            if (!(o is int) || (int)o < 0 || (int)o >= shot.Items.Count) throw new Oops("no such element");
+            Item i = shot.Items[(int)o];
+            g.FillRectangle(Draw.Brushes.Black, i.X - 3, i.Y - 3, i.W + 6, i.H + 6);
+          }
+      using (Draw.Bitmap small = Resize(full, w, h)) {
+        using (Draw.Graphics g = Draw.Graphics.FromImage(small))
+        using (Draw.Pen pen = new Draw.Pen(Draw.Color.FromArgb(217, 0, 26), 1))
+        using (Draw.SolidBrush red = new Draw.SolidBrush(pen.Color))
+        using (Draw.Font font = new Draw.Font("Arial", 10, Draw.FontStyle.Bold, Draw.GraphicsUnit.Pixel)) {
+          g.TextRenderingHint = Draw.Text.TextRenderingHint.SingleBitPerPixelGridFit;
+          foreach (KeyValuePair<Item, string> mark in marks) {
+            Item i = mark.Key; string number = mark.Value;
+            int x = (int)((i.X - 2) * k), y = (int)((i.Y - 2) * k);
+            g.DrawRectangle(pen, x, y, (int)Math.Ceiling((i.W + 4) * k), (int)Math.Ceiling((i.H + 4) * k));
+            int tw = (int)Math.Ceiling(g.MeasureString(number, font).Width) + 2;
+            int tx = Math.Max(0, Math.Min(x - 4, w - tw)), ty = Math.Max(0, Math.Min(y - 8, h - 12));
+            g.FillRectangle(red, tx, ty, tw, 12);
+            g.DrawString(number, font, Draw.Brushes.White, tx + 1, ty);
+          }
+        }
+        using (MemoryStream png = new MemoryStream()) {
+          small.Save(png, Draw.Imaging.ImageFormat.Png);
+          return Convert.ToBase64String(png.ToArray());
+        }
+      }
+    }
+  }
+  static string TapItem(object index, int count, bool right, bool climb) {
+    Guard();
+    int i;
+    try { i = Convert.ToInt32(index, CultureInfo.InvariantCulture); } catch (Exception) { throw new Oops("no such element"); }
+    Shot s = shot;
+    if (s == null || index == null || i < 0 || i >= s.Items.Count) throw new Oops("no such element");
+    Item item = s.Items[i];
+    WaitIdle(); ToFront();
+    if (!Guard().Exists(delegate(Win w) { return w.H == s.H; }) || Win32.IsIconic(s.H)) throw new Oops("stale");
+    Win32.RECT box = Visible(s.H);
+    if (box.Left != s.Box.Left || box.Top != s.Box.Top || box.Right != s.Box.Right || box.Bottom != s.Box.Bottom) throw new Oops("stale");
+    Shot now = Capture(s.H);
+    if (now.W != s.W || now.Ht != s.Ht) throw new Oops("stale");
+    byte[] a = Grey(s.Pix), b = Grey(now.Pix);
+    long sum = 0; int total = 0;
+    for (int y = item.Y; y < item.Y + item.H && y < s.Ht; y++)
+      for (int x = item.X; x < item.X + item.W && x < s.W; x++) { sum += Math.Abs(a[y * s.W + x] - b[y * s.W + x]); total++; }
+    if (total == 0 || sum > 12L * total) throw new Oops("stale");
+
+    Win32.POINT at = new Win32.POINT(); at.X = s.Box.Left + item.X + item.W / 2; at.Y = s.Box.Top + item.Y + item.H / 2;
+    IntPtr top = Win32.WindowFromPoint(at);
+    if (top != IntPtr.Zero) top = Win32.GetAncestor(top, 2); // GA_ROOT
+    if (top == IntPtr.Zero) throw new Oops("something else covers it");
+    if (top != s.H) throw new Oops("something else covers it"); // also another window of the same app, which was not in the picture
+    Proc owner = ProcOf(RealPid(top, ClassOf(top)));
+    if (!app.Pids.Contains(owner.Pid) && !(owner.Path.Length > 0 && app.Exes.Contains(owner.Path))) throw new Oops("something else covers it");
+    if (Banned(owner)) throw new Oops(NeverMsg);
+
+    AutomationElement e = null;
+    try { e = AutomationElement.FromPoint(new Point(at.X, at.Y)); } catch (Exception) { }
+    // The text or picture hit is often inside the thing that can be pressed, so the ancestors count too.
+    for (int depth = 0; e != null && depth < 5; depth++) {
+      AutomationElement f = Fetch(e);
+      if (f == null) break;
+      if (Is(f, AutomationElement.IsPasswordProperty)) throw new Oops(PasswordMsg);
+      ControlType t = Prop(f, AutomationElement.ControlTypeProperty) as ControlType;
+      if (t == ControlType.Window || t == ControlType.Document || t == ControlType.Pane) break;
+      if (!climb && Clean(Str(f, AutomationElement.NameProperty), 100).Length > 0 && (Pressable(f) || Is(f, AutomationElement.IsExpandCollapsePatternAvailableProperty)))
+        throw new Oops("inside", Describe(f));
+      try { e = TreeWalker.ControlViewWalker.GetParent(e); } catch (Exception) { e = null; }
+    }
+    MouseClick(at.X, at.Y, Math.Max(1, Math.Min(2, count)), right);
+    return "clicked";
+  }
+
   // ---------- loop ----------
   static object Get(J q, string key) { object v; return q.TryGetValue(key, out v) ? v : null; }
   static int Int(J q, string key, int other) {
@@ -1147,7 +1488,7 @@ static class Halcyon {
     string op = Get(q, "op") as string, text = Get(q, "text") as string ?? "";
     J r = new J(); r["ok"] = true;
     switch (op) {
-      case "trusted": r["trusted"] = true; break;
+      case "trusted": r["trusted"] = true; r["sees"] = Sees(); break;
       case "resolve": Merge(r, Resolve(Get(q, "name") as string)); break;
       case "browser": Merge(r, Browser()); break;
       case "open": Merge(r, Open(Get(q, "path") as string, Get(q, "url") as string)); break;
@@ -1173,6 +1514,9 @@ static class Halcyon {
         break;
       }
       case "scroll": r["out"] = Scroll(Get(q, "dir") as string ?? "down", Get(q, "n") == null ? null : NodeAt(Get(q, "n"))); break;
+      case "see": Merge(r, See()); break;
+      case "picture": r["png"] = Picture(Get(q, "hide"), Get(q, "tags")); break;
+      case "tap": r["out"] = TapItem(Get(q, "i"), Int(q, "count", 1), Get(q, "right") is bool && (bool)Get(q, "right"), Get(q, "climb") is bool && (bool)Get(q, "climb")); break;
       default: throw new Oops("unknown op");
     }
     return r;

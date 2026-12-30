@@ -6,11 +6,28 @@
 
 给 Google Antigravity 与任意 AI Agent Harness 用的跨平台桌面操作插件：读界面文字（及可选局部 OCR / 视觉）来操作 Mac、Windows 应用、画布小游戏和长视频。
 
+## 桌面操作原理 · v5.1.1
+
+以打开论文为例，Halcyon 先读取当前窗口里的控件。浏览器可能同时返回一行名为 “View PDF” 的内容和其中的同名链接。知道链接地址后，程序可以直接选中链接，再检查地址栏是否进入目标页面。
+
+1. **读取界面**。Windows 助手用 UI Automation 读取控件类型、名称、值和选中状态。可读元素太少或指定 `--see` 时，再用本机 OCR 补充。默认的文本模式不需要把桌面截图发给模型。
+2. **决定下一步**。`look` 读取界面，`do` 执行调用方给出的动作，两者不需要 Halcyon 额外调用模型。`run` 把任务、近期操作和脱敏后的界面信息交给模型。模型可以一次返回多步，遇到失败时停止该批次并重新观察。
+3. **执行动作**。程序先检查窗口和敏感操作，再尝试调用控件的点击、切换或选择接口。某些控件只接受模拟输入，Windows 下的点击回退路径可能把窗口切到前台。后台模式无法保证所有应用都不抢焦点。
+4. **核验结果**。普通按钮的 `dispatched` 表示已发出动作。可为 `press` 或 `url` 提供 `expect`，让程序等待前台窗口出现包含指定文本的新内容。未指定 `expect` 时，带 HTTP(S) 地址的链接和网址导航会检查地址栏变化。重定向、后台新标签页或下载可能导致核验失败，应先查看界面，避免重复提交。
+
+例如，在已打开的论文摘要页上，可以把以下动作传给 `do`。若同名链接指向不同地址，用 `href` 或本次观察到的控件编号指定目标。
+
+```json
+[{"do":"press","label":"View PDF","href":"https://arxiv.org/pdf/1706.03762"}]
+```
+
+**速度与准确性**。已知步骤可批量执行，只有需要判断界面内容时才需模型参与。评估速度时应分别记录端到端耗时和模型等待时间。评估准确性时应检查最终的文档、单元格或目标页面，单看调用成功次数会高估任务完成率。
+
 ## 安装
 
 先下载：`git clone https://github.com/KDTikkly/halcyon-oss`，或点 Code → Download ZIP（解压后把文件夹改名为 `halcyon`）。
 
-### 方式一：作为 Antigravity Plugin 安装（推荐，v0.5.0）
+### 方式一：作为 Antigravity Plugin 安装（推荐，v5.1.1）
 
 打包目录内置 `plugin.json`、`mcp_config.json`、`rules/AGENTS.md`、`skills/halcyon/SKILL.md` 与 `assets/logo.png`，一键开启技能 + MCP 工具 + 安全护栏：
 
@@ -64,6 +81,9 @@ halcyon init-config    # 生成各家模型与 Harness 的配置模板
 界面助手第一次使用时在本机编译，放在 `~/.halcyon`。卸载时删掉技能文件夹和 `~/.halcyon`。
 
 ## 测试情况
+
+- Windows 桌面办公复测中，Word 和 Excel 通过 Office 自动化接口准备临时文档并独立核验结果。Halcyon 操作了 Word 加粗按钮和 Excel 工作表标签。另一次限定可见字段和可执行动作的免费模型测试中，模型切换到统计工作表并读出均值 5、总体标准差 2。单次用时 12.67 秒，其中模型等待 10.78 秒。这个样本不能用于推算通用提速比例。
+- Chrome 复测覆盖两篇 arXiv 论文的 PDF 地址跳转和 Canva 同名模板链接的选择。核验范围为目标地址，不包含 PDF 全文解析或画布编辑。
 
 - macOS：在 macOS 26（Apple 芯片）上实际用过。
 - Windows：每次提交都在 GitHub 的 Windows Server 2025 上自动编译，并在 Windows 11 个人电脑上实测了 `setup`、自绘窗口 OCR/脱敏/点击、安全拦截，以及真实 Gemini API（`gemini-3.1-flash-lite`）的计算器 `run`（3 次调用、约 5.5k tokens）和 1 分钟视频 `watch`（2 次调用、约 8.7k tokens）。

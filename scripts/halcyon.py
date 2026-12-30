@@ -3,7 +3,7 @@
 A cheap model chooses the steps (run), or the calling agent does (look, do). Python 3.8+, no packages."""
 import argparse, base64, concurrent.futures, contextlib, hashlib, hmac, http.server, io, json, os, queue, re, secrets, shutil, subprocess, sys, threading, time, types, unicodedata, urllib.error, urllib.parse, urllib.request, zipfile
 
-__version__ = "0.5.1"
+__version__ = "5.1.1"
 REPO = "KDTikkly/halcyon-oss"
 WIN, HERE = sys.platform == "win32", os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~/.halcyon"); BIN, CONFIG = os.path.join(HOME, "bin"), os.environ.get("HALCYON_CONFIG") or os.path.join(HOME, "config.json")
@@ -78,7 +78,7 @@ Each turn you get the task, what was done so far, and the current app's elements
 - context opens the right-click menu of an element; double double-clicks it. url opens a web page in the browser.
 - open an app before working in it. When the list is cut short or something is missing, use find with a word, or scroll.
 - Seen "text" was recognized from the picture of the window, and Icon is a spot without a name. press, double, context and type work on both, set does not. Entries marked (unsure) cannot be used. If something is drawn on the screen but not listed, use {"do":"see"} once.
-- If a step fails, read the reason and try another way. Do not repeat it, and do not search for the same word twice.
+- Inspect the result before trying another way. Never click again to verify a submitted action. Use expect for a known new result and href to distinguish duplicate links.
 - If the thing the task names is not there, never press something else instead: use ask and say what is there.
 - Set risky=true on any step that sends, submits, pays, trades, deletes, publishes, or changes account, security or permission settings. Never enter passwords or codes.
 - {KEYS}
@@ -92,7 +92,8 @@ TOOL = {"name": "act", "description": "Run steps in order.", "input_schema": {"t
         "id": {"type": "string", "description": "only for elements that show one, e.g. k12"},
         "label": {"type": "string", "description": "exact label of the element, for press, double, context, set, type, scroll"},
         "text": {"type": "string", "description": "app name for open; address for url; value for set, type; keys such as cmd+s for key; path such as File > Save for menu; up or down for scroll; words for find; facts for note; result for done; question for ask"},
-        "expect": {"type": "string", "description": "only for done after other steps: text that proves success"},
+        "expect": {"type": "string", "description": "new visible result text for press or url; proof for done after other steps"},
+        "href": {"type": "string", "description": "exact destination for links sharing a label"},
         "risky": {"type": "boolean"}}}}}}}
 GAME_DO = ("click_xy", "drag", "move", "move_rel", "hold", "wait_ms", "pad_btn", "pad_stick", "pad_trigger")
 DO = list(TOOL["input_schema"]["properties"]["steps"]["items"]["properties"]["do"]["enum"]) + list(GAME_DO)
@@ -770,6 +771,27 @@ def tidy(s):
 def plain(t): return re.sub(r"[\s….]+", "", t).lower()
 
 
+def link_target(line):
+    m = re.match(r'^Link ".*" = "(https?://[^"]+)"', line, re.I)
+    return m.group(1) if m else ""
+
+
+def address_matches(target, visible):
+    # Browsers may hide the scheme and www. Never compare URL substrings.
+    try:
+        a = urllib.parse.urlsplit(target)
+        hidden = "://" not in visible
+        b = urllib.parse.urlsplit(a.scheme + "://" + visible if hidden else visible)
+        hosts = {a.hostname}
+        if hidden and (a.hostname or "").startswith("www."): hosts.add(a.hostname[4:])
+        return bool(a.hostname and b.hostname in hosts and a.scheme == b.scheme
+                    and b.username is None and a.port == b.port
+                    and (a.path or "/") == (b.path or "/")
+                    and a.query == b.query and a.fragment == b.fragment)
+    except ValueError:
+        return False
+
+
 class Halcyon:
     HOW, done = (SYSTEM, TOOL, tidy, 1), ""  # instructions, tool, check of each step, patience with slow models
 
@@ -813,19 +835,41 @@ class Halcyon:
         self.path, self.pid, self.title, self.name, self.dirty = r["path"], o["pid"], r["title"], r.get("name") or name, True
         return True, "" if o["windows"] else "opened, but it has no window; use menu to make one"
 
-    def browse(self, url):
+    def browse(self, url, expect=""):
         if not re.match(r"https?://", url, re.I): url = "https://" + url
-        old = self.elems
+        before = self.front_lines()
         if re.search(r"chrome|safari|firefox|edge|arc\b|brave|opera|vivaldi", self.title, re.I): ok, out = self.launch(self.name, {"path": self.path, "title": self.title, "name": self.name}, url)
         else:
             path = self.ax.ask({"op": "browser"}).get("path")
             if not path: return False, "no browser found"
             name = os.path.splitext(re.split(r"[\\/]", path)[-1])[0]; ok, out = self.launch(name, {"path": path, "title": name + " browser", "name": name}, url)
-        for _ in range(25):
-            if not ok: break
-            time.sleep(.15); self.read(300)
-            if self.elems != old and len(self.elems) > 15: break
-        return ok, out
+        if not ok: return False, out
+        return self.verify_result(before, url, expect)
+
+    def front_lines(self):
+        end = next((i for i, e in enumerate(self.elems) if i and e.startswith("Window ")), len(self.elems))
+        return self.elems[:end]
+
+    def verify_result(self, before, target, expect):
+        """Check the active window without replaying the action."""
+        want = self.mask.real(str(expect or "")).strip().casefold()
+        def address(lines):
+            return next((m[1] for e in lines if PAGE.match(e) and not e.startswith("Window ")
+                         for m in [re.search(r' = "([^"]+)"', e)] if m), "")
+        old = address(before)
+        deadline = time.monotonic() + 5
+        self.find = ""
+        for delay in (.05, .1, .2, .3, .45, .6, .8, 1, 1):
+            if time.monotonic() >= deadline: break
+            time.sleep(delay)
+            if not self.read(100)["ok"]: continue
+            front = self.front_lines()
+            if want:
+                if any(want in e.casefold() and e not in before for e in front):
+                    return True, "verified expected result"
+            elif address(front) != old and address_matches(target, address(front)):
+                return True, "verified destination"
+        return False, "action dispatched but result unverified; inspect the active tab/window before retrying"
 
     # ---- looking ----
     def read(self, settle=0):
@@ -833,7 +877,7 @@ class Halcyon:
         self.elems, self.labels, self.menus, self.cut = r.get("elems", []), r.get("labels", []), r.get("menus", []), r.get("cut")
         if not self.find: self.page = " ".join(filter(PAGE.match, self.elems[:120]))
         if not self.find:  # only the front window, so a page behind it cannot stand in for it
-            front = self.elems[:next((i for i, e in enumerate(self.elems) if i and e.startswith("Window ")), len(self.elems))]
+            front = self.front_lines()
             self.here = " ".join(front[:1] + [e for e in front if PAGE.match(e) and not e.startswith("Window ")][:1])
         self.dirty, self.spots, self.first, self.blind = False, [], len(self.elems), ""
         if r["ok"] and (self.seeing or (not self.find and sum('"' in e and not FRAME.match(e) for e in self.elems) < 5)): self.glance()
@@ -889,16 +933,29 @@ class Halcyon:
         """(element number, problem). A label must be unique; an id must still name the same thing."""
         label, ident = str(s.get("label") or ""), re.sub(r"\D", "", str(s.get("id") or ""))
         same = [i for i, l in enumerate(self.labels) if label and l == label] or [i for i, l in enumerate(self.labels) if plain(label) and plain(l) == plain(label)]
+        href = str(s.get("href") or "") if s["do"] == "press" else ""
+        if href:
+            same = [i for i in same if link_target(self.elems[i]) == href]
+            if not same: return None, "no matching link destination; look again"
+        if len(same) > 1 and not ident and s["do"] == "press":
+            # Multiple links may point to one resource. Never guess between different URLs.
+            end = len(self.front_lines())
+            front = [i for i in same if i < end]
+            links = [i for i in front if link_target(self.elems[i])]
+            if links and len({link_target(self.elems[i]) for i in links}) == 1 and all(
+                    i in links or self.elems[i].startswith(("Text ", "StaticText "))
+                    or (self.elems[i].startswith("Row ") and i + 1 in links) for i in front):
+                same = links[:1]
         if s["do"] in ("set", "type") and len(same) > 1: same = [i for i in same if re.match(r"Text(Field|Area)|ComboBox|SearchField", self.elems[i])] or same
         if len(same) > 1: same = [i for i in same if not self.elems[i].startswith("Text ")] or same
-        if len(same) == 1: return same[0], ""
+        if len(same) == 1 and not (href and ident): return same[0], ""
         if ident and s.get("_turn") == self.calls and not s.get("_moved"):
             n = int(ident)
             if self.saved is not None and (n >= len(self.saved) or n >= len(self.elems) or self.saved[n] != mark(self.salt, self.sign(n))): return None, f"id k{ident} is no longer valid; look at the list again"
-            if n < len(self.elems) and (not label or self.labels[n] == label): return n, ""
+            if n < len(self.elems) and (not label or self.labels[n] == label) and (not href or n in same): return n, ""
         if again and label:  # it may have appeared after the step before
             self.read(700); s["_moved"] = True; return self.locate(s, False)
-        return None, f'{len(same)} elements are labelled "{label}"' + ("; give the id" if same else "") if label else f"id k{ident} is no longer valid; look at the list again"
+        return None, f'{len(same)} elements are labelled "{label}"' + ("; give the id or an exact link href" if same else "") if label else f"id k{ident} is no longer valid; look at the list again"
 
     # ---- thinking ----
     def step_up(self, why):
@@ -940,7 +997,11 @@ class Halcyon:
                 elif not claude and isinstance(tc.get("function"), dict): body["tool_choice"] = {**tc, "function": {**tc["function"], "name": name}}
                 else: body["tool_choice"] = tc
         req = urllib.request.Request(c["base_url"] + url, json.dumps(body).encode(), {**head, "content-type": "application/json", "User-Agent": "halcyon/1"})
-        try: box.put((model, json.load(urllib.request.urlopen(req, timeout=90 if pictures else 30)), None))
+        timeout = 90 if pictures else 30
+        if (not pictures and tier == "free" and how is None and self.HOW[1] is TOOL and not self.api.get("hedge", True)
+                and model in self.chain and any(split_route(m)[0] == "free" for m in self.chain[self.chain.index(model)+1:])):
+            timeout = 10  # Fail over early only when another free text model is available.
+        try: box.put((model, json.load(urllib.request.urlopen(req, timeout=timeout)), None))
         except urllib.error.HTTPError as e:
             detail = e.read(300).decode("utf-8", "replace")
             tip = "（当前模型可能不支持图片/视觉输入，请切换带视觉能力的 preset 或模型）" if pictures and e.code == 400 and re.search(r"image|vision|multimodal", detail, re.I) else ""
@@ -1084,7 +1145,7 @@ class Halcyon:
         if do == "url":
             why = need(self.title, s, "", self.page)
             if why: self.confirm(why, text, text, s)
-            return (True, "dry run, not executed") if self.a.dry_run else self.browse(text)
+            return (True, "dry run, not executed") if self.a.dry_run else self.browse(text, s.get("expect"))
         if not self.path: return False, "open an app first"
         if do in GAME_DO:
             if self.a.read_only: return False, "read-only run: game input is disabled"
@@ -1150,9 +1211,20 @@ class Halcyon:
             why = why or need(self.title, {"do": "press"}, label, self.page) or ("没有名字的图标，按下去会怎样不确定" if (drawn["kind"] == "icon" or re.fullmatch("[A-Za-z]", drawn["text"])) and not self.a.allow_icons else None)
         if why: self.confirm(why, what, label or text, s)
         if self.a.dry_run: return True, "dry run, not executed"
+        if do == "press":
+            target, before = link_target(label), self.front_lines()
+            key = (self.path, self.here, self.sign(n))
+            previous = getattr(self, "last_press", None)
+            if (self.saved is None and label.startswith(("Button ", "Link ")) and previous
+                    and previous[0] == key and (previous[1] == self.calls or previous[2] == before)):
+                return False, "duplicate press suppressed; inspect the result or choose another step"
+        else:
+            self.last_press = None
         self.dirty = True
         if drawn and do != "scroll":
             ok, out = self.tap(do, n, s, what, label)
+            if ok and do == "press" and s.get("expect"):
+                return self.verify_result(before, target, s["expect"])
             if not ok or do != "type": return ok, out
         if do in ("type", "key"):
             if n is not None and not drawn:
@@ -1181,6 +1253,10 @@ class Halcyon:
                 if why: self.confirm(why, f"{what}（实际按下 {r['via']}）", label + r["via"], s)
                 r = self.ax.ask({"op": do, "n": n, "climb": True})
         if r.get("out") == "stale": return False, "it changed; look at the list again"
+        if r["ok"] and do == "press":
+            self.last_press = (key, self.calls, before)
+        if r["ok"] and do == "press" and (target or s.get("expect")):
+            return self.verify_result(before, target, s.get("expect"))
         time.sleep(.03)
         return r["ok"], r.get("out", "")
 
@@ -1202,7 +1278,12 @@ class Halcyon:
     def step(self, s):
         ok, out = self.run_step(s)
         detail = format_game_step(s) if s["do"] in GAME_DO else str(s.get("text") or "")[:300]
-        line = f"- {s['do']} {s.get('_', '')} {detail} -> {'ok' if ok else 'FAILED: ' + out[:300]}" + (f" ({out[:900]})" if ok and out and s["do"] in ("menu", "open") else "")
+        status = "ok" if ok else "FAILED: " + out[:300]
+        if ok and s["do"] == "press" and not self.a.dry_run and not out.startswith("verified "):
+            status = "dispatched; check result"
+        if ok and out and (s["do"] in ("menu", "open") or out.startswith("verified ")):
+            status += f" ({out[:900]})"
+        line = f"- {s['do']} {s.get('_', '')} {detail} -> {status}"
         self.log.append(line)
         if not self.a.quiet: print(self.mask(re.sub(r"\s+", " ", line))[:900 if self.saved is not None else 400], flush=True)
         return ok, out
@@ -1676,7 +1757,7 @@ HALCYON_TOOLS = [
             "required": ["app", "steps"],
             "properties": {
                 "app": {"type": "string"},
-                "steps": {"type": "array", "items": {"type": "object"}, "description": "Array of Halcyon step objects (press, set, type, menu, key, scroll, wait, see, open, url)"},
+                "steps": {"type": "array", "items": {"type": "object"}, "description": "Halcyon steps (press, set, type, menu, key, scroll, wait, see, open, url). Use href for same-name links and expect for new visible text after press/url. HTTP links otherwise check the destination."},
                 "background": {"type": "boolean", "description": "Windows zero-cursor-steal PostMessage mode"},
                 "input_mode": {"type": "string", "enum": ["virtual", "gamepad", "physical"]},
                 "stop_policy": {"type": "string", "enum": ["hotkey", "strict"]},
@@ -2140,7 +2221,7 @@ DASHBOARD_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8
 .bar-bg{width:100%;height:12px;border-radius:999px;background:var(--border);overflow:hidden;margin:10px 0 8px}.bar-fg{height:100%;background:linear-gradient(90deg,#06b6d4,#3b82f6);border-radius:999px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:12px}.sub{border:1px solid var(--border);border-radius:10px;padding:14px}.big{font-size:22px;font-weight:700;margin:4px 0}
 table{width:100%;border-collapse:collapse;margin-top:10px;font-size:13px}th,td{padding:8px 6px;border-bottom:1px solid var(--border);text-align:left}th.r,td.r{text-align:right}
-</style></head><body><div class="wrap"><div class="card"><div class="row"><div style="font-size:18px;font-weight:700">Halcyon 实时额度看板 <span id="ver" class="badge mono">v0.5.1</span> <span id="month" class="muted mono"></span></div><span id="status" class="badge ok">● 实时刷新 (2s)</span></div>
+</style></head><body><div class="wrap"><div class="card"><div class="row"><div style="font-size:18px;font-weight:700">Halcyon 实时额度看板 <span id="ver" class="badge mono">v5.1.1</span> <span id="month" class="muted mono"></span></div><span id="status" class="badge ok">● 实时刷新 (2s)</span></div>
 <div style="margin-top:16px"><div class="row"><span class="muted">付费层预估消费 / 月度预算上限</span><span id="budgetTxt" class="mono" style="font-weight:700">-</span></div><div class="bar-bg"><div id="bar" class="bar-fg" style="width:1%"></div></div><div class="row muted"><span id="remTxt" class="mono"></span><span id="policyTxt"></span></div></div>
 <div class="grid"><div class="sub"><div class="row"><b>免费层</b><span id="freeState" class="ok"></span></div><div class="big mono">$0.00</div><div id="freeStats" class="muted mono"></div></div><div class="sub"><div class="row"><b>付费层</b><span id="paidState" class="ok"></span></div><div id="paidUsd" class="big mono">$0.0000</div><div id="paidStats" class="muted mono"></div></div></div></div>
 <div class="card"><div class="row"><b>按模型明细</b><span id="updated" class="muted mono"></span></div><table><thead><tr><th>路由 / 模型</th><th class="r">调用</th><th class="r">输入</th><th class="r">输出</th><th class="r">预估费用</th></tr></thead><tbody id="rows" class="mono"></tbody></table></div></div>

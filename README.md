@@ -4,7 +4,7 @@
 
 ## 安装
 
-先下载：`git clone https://github.com/KDTikkly/halcyon`，或点 Code → Download ZIP（解压后把文件夹改名为 `halcyon`）。
+先下载：`git clone https://github.com/KDTikkly/halcyon-oss`，或点 Code → Download ZIP（解压后把文件夹改名为 `halcyon`）。
 
 然后把整个 `halcyon` 文件夹放到个人技能目录，所有项目都能用。
 

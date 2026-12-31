@@ -2098,6 +2098,9 @@ def dispatch_tool(name, arguments=None):
 
     mode = name[len("halcyon_"):]
     a = _tool_args(mode, d)
+    # Reject forbidden targets before building or starting the native helper.
+    if NEVER.search(str(a.app)):
+        return {"ok": False, "exit_code": 2, "output": BAN}
     if mode in ("look", "do", "play") and not a.app:
         return {"ok": False, "exit_code": 2, "output": "Missing required argument: app"}
     if mode in ("run", "play", "watch") and not a.task:

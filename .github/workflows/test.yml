@@ -16,8 +16,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with: { python-version: "3.12" }
       - run: node --check scripts/chrome.mjs
       - run: python tests/test_rules.py
@@ -28,7 +28,7 @@ jobs:
       - run: python tests/test_universal.py
       - run: python scripts/halcyon.py setup
       - run: python tests/smoke_windows.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with: { name: painted, path: "${{ runner.temp }}/painted*", if-no-files-found: ignore }
   mac:
@@ -36,8 +36,8 @@ jobs:
     runs-on: ${{ inputs.apple_silicon && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with: { python-version: "3.12" }
       - run: python3 tests/test_rules.py
       - run: python3 tests/test_privacy.py

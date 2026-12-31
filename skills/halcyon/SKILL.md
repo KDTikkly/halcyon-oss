@@ -2,7 +2,11 @@
 name: halcyon
 description: Operates desktop apps on macOS and Windows by reading interface text, plays non-anti-cheat canvas games, and answers questions about long video files. Exposes both bundled MCP tools (halcyon_look, halcyon_do, halcyon_run, halcyon_play, halcyon_watch, halcyon_steer, halcyon_usage, halcyon_stop) and CLI fallbacks. Use when the user asks to do something inside a desktop app, says 操作电脑、点一下、打开应用、填表、看看界面上写了什么、看视频、总结视频, or invokes /halcyon or --halcyon for quota usage. Don't use for web pages the built-in browser can handle or for WeChat.
 ---
-# Halcyon（翠鸟）v5.1.1
+# Halcyon（翠鸟）v5.2.0
+
+目标明确的办公任务优先用本地计划。给 `halcyon_do` 同时传 `steps` 与非空 `verify`，CLI 用 `do` 读取同一 JSON 对象。用 `ensure` 达到控件状态，`assert` 检查中间结果，`read` 回读单个控件。示例见 README。核验失败时先观察，切勿盲目重放。
+
+用户明确指定独立 Chrome 调试标签页时，`look`、`do`、`run` 可传 `--app Chrome --cdp 端口:标签页ID`，MCP 对应参数为 `app` 和 `cdp`。仅使用本机 HTTP(S) 标签页的 DOM，需 Node.js 22+。不要在日常浏览器配置上启用远程调试。
 
 读界面文字来操作 Mac 和 Windows 应用，默认使用**虚拟外设通道（`virtual` / `gamepad`，绝不抢物理鼠标）**、**放宽热键停止策略（`Ctrl+Shift+F12` / `Pause`）**，并内置 **MCP / REST 通用接口**与 **实时额度看板（`dashboard`）**。
 

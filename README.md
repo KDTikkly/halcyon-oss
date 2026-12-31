@@ -6,7 +6,7 @@
 
 给 Google Antigravity 与任意 AI Agent Harness 用的跨平台桌面操作插件：读界面文字（及可选局部 OCR / 视觉）来操作 Mac、Windows 应用、画布小游戏和长视频。
 
-## 整体架构 · v5.1.1
+## 整体架构
 
 ```mermaid
 flowchart TB
@@ -14,6 +14,7 @@ flowchart TB
     entry --> core["Halcyon · Python 任务调度"]
 
     core --> direct["look / do<br/>读取界面或执行指定步骤"]
+    direct -->|steps + verify| plan["本地计划<br/>检查前置条件 · 按需操作 · 回读"]
     core --> runMode["run<br/>桌面任务规划"]
     core --> playMode["play<br/>连续画面与操作反馈"]
     core --> watchMode["watch<br/>视频或窗口分析"]
@@ -24,17 +25,58 @@ flowchart TB
     router -->|watch| answer["时间线与问答"]
     router -->|run / play 动作| guard["动作检查<br/>应用限制 · 敏感操作确认 · 停止信号"]
     direct -->|do| guard
-    direct -->|look| native
-    guard --> native["本机助手 · JSON 消息<br/>读取控件 · OCR · 采集画面 · 执行输入"]
+    plan --> guard
+    direct -->|look| backend{"执行通道"}
+    guard --> backend
+    backend -->|默认| native["本机助手 · JSON 消息<br/>读取控件 · OCR · 采集画面 · 执行输入"]
+    backend -->|指定 CDP 目标| chrome["Chrome · Node.js<br/>绑定单个标签页 · DOM 操作"]
     native --> win["Windows · C#<br/>UI Automation / Win32"]
     native --> mac["macOS · Swift<br/>Accessibility / 系统事件"]
-    native -.->|回读界面或画面| feedback["结果核验与下一轮观察"]
+    native & chrome -.->|回读| feedback["状态与网址核验"]
+    feedback -.->|计划继续或停止| plan
     feedback -.-> core
 ```
 
 `look` 和 `do` 无需 Halcyon 额外调用模型。`run` 默认使用脱敏后的界面文字，`play` 和 `watch` 可使用本机助手采集的画面。下文以桌面任务为例说明一次操作如何完成。
 
-## 桌面操作原理 · v5.1.1
+## 本地计划与自动核验
+
+已知目标状态时，给 `do` 传入含 `steps` 和 `verify` 的 JSON 对象。CLI 支持标准输入和 `@文件`。MCP 与 REST 的 `halcyon_do` 接受同名的两个字段。原有动作数组仍可用。
+
+下面的计划适用于已打开的 Excel 工作簿，要求工作表名为 LabStats，B1 和 B2 分别显示均值和总体标准差。用 `look` 核对本机显示的控件名和数值格式，再调整条件。
+
+```json
+{
+  "steps": [
+    {"do":"ensure","role":"Tab","label":"LabStats","selected":"true"},
+    {"do":"read","role":"Row","label":"B1"},
+    {"do":"read","role":"Row","label":"B2"}
+  ],
+  "verify": [
+    {"role":"Tab","label":"LabStats","selected":"true"},
+    {"role":"Row","label":"B1","value":"5"},
+    {"role":"Row","label":"B2","value":"2"}
+  ]
+}
+```
+
+- `ensure` 检查当前值，达标就跳过。支持文本框、组合框、选项卡和可读出 0/1 的开关。控件必须能唯一定位。
+- `read` 返回指定控件的脱敏内容。`assert` 检查中间状态。计划还支持 `press`、`set` 和原生通道的 `url`。
+- `verify` 至少包含一项。可检查控件值、选中状态、可见文字（`text`）或地址（`url`）。所有条件须在同一次前台窗口回读中成立。等待时只重复读取，失败后停止，已经执行的动作不会回滚。
+- 普通动作也会自动回读可识别的选项卡、复选框和部分输入框。没有可推断结果的按钮仍需 `expect` 或计划终检。程序无法单凭点击证明远端业务已完成。
+
+## Chrome DOM 通道（可选）
+
+在本机已开启调试的独立 Chrome 测试配置中，选择一个 HTTP(S) 页面。从该实例的 `http://127.0.0.1:端口/json/list` 取得目标页面的 `id`。仅在本机使用，避免在日常登录配置上开放调试。需要 Node.js 22 或更新版本，无需额外 npm 包。
+
+```powershell
+halcyon look --app Chrome --cdp "端口:标签页ID"
+halcyon do --app Chrome --cdp "端口:标签页ID" --on "arxiv.org" '[{"do":"press","label":"View PDF"}]'
+```
+
+`look`、`do`、`run` 及对应 MCP / REST 工具均支持 `cdp`。该通道只读取指定标签页主文档中的可见控件与部分正文，支持 `press` 和 `set`。页面变化时重新观察。不会自动接管新标签页或回退到系统鼠标。跨域框架、画布、截图和键盘快捷键不在此通道的支持范围内。
+
+## 桌面操作原理
 
 以打开论文为例，Halcyon 先读取当前窗口里的控件。浏览器可能同时返回一行名为 “View PDF” 的内容和其中的同名链接。知道链接地址后，程序可以直接选中链接，再检查地址栏是否进入目标页面。
 
@@ -55,7 +97,7 @@ flowchart TB
 
 先下载：`git clone https://github.com/KDTikkly/halcyon-oss`，或点 Code → Download ZIP（解压后把文件夹改名为 `halcyon`）。
 
-### 方式一：作为 Antigravity Plugin 安装（推荐，v5.1.1）
+### 方式一：作为 Antigravity Plugin 安装（推荐，v5.2.0）
 
 打包目录内置 `plugin.json`、`mcp_config.json`、`rules/AGENTS.md`、`skills/halcyon/SKILL.md` 与 `assets/logo.png`，一键开启技能 + MCP 工具 + 安全护栏：
 

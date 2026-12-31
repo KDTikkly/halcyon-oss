@@ -1,5 +1,14 @@
 name: test
-on: [push, workflow_dispatch]
+on:
+  push:
+    # Release tags point at a tested branch commit. Avoid a second identical run.
+    branches: ['**']
+  workflow_dispatch:
+    inputs:
+      apple_silicon:
+        description: Run natively on Apple Silicon instead of Intel
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -10,6 +19,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
+      - run: node --check scripts/chrome.mjs
       - run: python tests/test_rules.py
       - run: python tests/test_privacy.py
       - run: python tests/test_watch.py
@@ -22,10 +32,13 @@ jobs:
         if: always()
         with: { name: painted, path: "${{ runner.temp }}/painted*", if-no-files-found: ignore }
   mac:
-    runs-on: macos-latest
+    # Hosted arm64 jobs have expired in the queue before acquiring a runner.
+    runs-on: ${{ inputs.apple_silicon && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
       - run: python3 tests/test_rules.py
       - run: python3 tests/test_privacy.py
       - run: python3 tests/test_watch.py
@@ -33,3 +46,6 @@ jobs:
       - run: python3 tests/test_game.py
       - run: python3 tests/test_universal.py
       - run: swiftc -swift-version 5 -O scripts/mac/HalcyonMac.swift -o /tmp/halcyon-mac
+      - name: Cross-compile the Apple Silicon helper on Intel
+        if: runner.arch == 'X64'
+        run: swiftc -swift-version 5 -target arm64-apple-macosx26.0 -sdk "$(xcrun --sdk macosx --show-sdk-path)" -O scripts/mac/HalcyonMac.swift -o /tmp/halcyon-mac-arm64

@@ -4,7 +4,7 @@
 A cheap model chooses the steps (run), or the calling agent does (look, do). Python 3.8+, no packages."""
 import argparse, base64, concurrent.futures, contextlib, hashlib, hmac, http.server, io, json, os, queue, re, secrets, shutil, subprocess, sys, threading, time, types, unicodedata, urllib.error, urllib.parse, urllib.request, zipfile
 
-__version__ = "5.1.1"
+__version__ = "5.2.0"
 REPO = "KDTikkly/halcyon-oss"
 WIN, HERE = sys.platform == "win32", os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~/.halcyon"); BIN, CONFIG = os.path.join(HOME, "bin"), os.environ.get("HALCYON_CONFIG") or os.path.join(HOME, "config.json")
@@ -763,7 +763,7 @@ def tidy(s):
     for k in DO:
         if k in s:
             v = s[k]; s = {**s, "do": k}
-            if isinstance(v, dict): s.update(v)
+            if isinstance(v, dict): s.update({key: val for key, val in v.items() if not key.startswith("_") and key != "do"})
             elif isinstance(v, (str, int)) and not isinstance(v, bool): s.setdefault("label" if k in ON else "text", str(v))
             return s
     return None
@@ -793,6 +793,45 @@ def address_matches(target, visible):
         return False
 
 
+def local_steps(raw):
+    """Validate the entire plan before dispatch. Keep legacy do batches compatible."""
+    if not isinstance(raw, dict) or "steps" not in raw:
+        steps = list(map(tidy, raw if isinstance(raw, list) else [raw]))
+        if not steps or not all(steps): raise Stop(2, "无效步骤。ensure、assert、read 需要含 verify 的计划。")
+        return steps, None
+    steps, checks = raw["steps"], raw.get("verify")
+    if (set(raw) != {"steps", "verify"} or not isinstance(steps, list)
+            or not isinstance(checks, list) or not checks or len(steps) + len(checks) > 128):
+        raise Stop(2, "计划需要 steps 数组和非空 verify 数组，合计最多 128 项。")
+    def condition(c):
+        if not isinstance(c, dict) or not c or not all(isinstance(v, str) for v in c.values()):
+            raise Stop(2, "核验条件必须是字符串字段。")
+        if set(c) == {"text"} and c["text"].strip(): return
+        if set(c) == {"url"} and re.match(r"^https?://", c["url"]): return
+        if (set(c) <= {"label", "role", "value", "selected"} and c.get("label")
+                and (("value" in c) != ("selected" in c)) and c.get("selected", "true") == "true"): return
+        raise Stop(2, "请指定 text、url 或带 value / selected 的唯一控件。")
+    for c in checks: condition(c)
+    for s in steps:
+        if (not isinstance(s, dict) or s.get("do") not in ("press", "set", "url", "ensure", "assert", "read")
+                or not all(isinstance(v, str) for k, v in s.items() if k != "risky")):
+            raise Stop(2, "无效的本地计划动作。")
+        op = s["do"]
+        if op == "read":
+            if set(s) - {"do", "role", "label"} or not s.get("label"): raise Stop(2, "read 需要控件名称。")
+        elif op in ("ensure", "assert"):
+            condition({k: v for k, v in s.items() if k not in ("do", "risky")})
+            if op == "ensure" and not s.get("label"): raise Stop(2, "ensure 需要控件名称。")
+        else:
+            allowed = {"do", "risky"} | {"set": {"label", "text"}, "press": {"label", "href", "expect"},
+                                         "url": {"text", "expect"}}[op]
+            if (set(s) - allowed or (op != "url" and not s.get("label"))
+                    or (op == "set" and "text" not in s) or (op == "url" and not s.get("text"))):
+                raise Stop(2, "计划动作缺少目标或包含不支持的字段。")
+        if "risky" in s and not isinstance(s["risky"], bool): raise Stop(2, "risky 必须是布尔值。")
+    return steps, checks
+
+
 class Halcyon:
     HOW, done = (SYSTEM, TOOL, tidy, 1), ""  # instructions, tool, check of each step, patience with slow models
 
@@ -810,6 +849,18 @@ class Halcyon:
         self.chain = build_chain(a, api)
         self.down = {m: t for m, t in load(STATE).get("down", {}).items() if time.time() - t < 300}
         self.model = next((m for m in self.chain if m not in self.down), self.chain[0]) if self.chain else ""
+        cdp = getattr(a, "cdp", "")
+        if cdp:
+            if not re.fullmatch(r"[1-9]\d{0,4}:[a-fA-F0-9]{32}", cdp) or int(cdp.split(":")[0]) > 65535:
+                raise Stop(2, "CDP 需要本机端口:标签页ID。")
+            if (str(a.app).lower() not in ("chrome", "google chrome", "chrome.exe") or a.see
+                    or getattr(a, "picture", "") or getattr(a, "send_picture", False)):
+                raise Stop(2, "CDP 仅支持 --app Chrome 的 DOM 文本模式。")
+            node = shutil.which("node")
+            if not node: raise Stop(2, "CDP 需要 Node.js 22 或更高版本。")
+            if not os.path.isfile(os.path.join(HERE, "chrome.mjs")): raise Stop(2, "缺少 chrome.mjs。")
+            self.ax = Helper([node, os.path.join(HERE, "chrome.mjs"), cdp])
+            return
         self.ax = Helper([helper_path()])
         if not self.ax.ask({"op": "trusted"}).get("trusted"): raise Stop(2, "没有辅助功能权限：系统设置 → 隐私与安全性 → 辅助功能，打开运行 Halcyon 的应用（例如 Antigravity），再重试。")
         try: self.ax.ask({"op": "set_policy", "stop_policy": self.stop_policy}, 5)
@@ -818,6 +869,10 @@ class Halcyon:
     # ---- apps ----
     def open(self, name, url=None):
         if NEVER.search(name): raise Stop(2, BAN)
+        if getattr(self.a, "cdp", ""):
+            if name != self.a.app or url: return False, "CDP target is fixed"
+            self.path, self.name, self.title = "cdp:" + self.a.cdp, "Chrome", "Google Chrome"
+            return True, ""
         r = self.ax.ask({"op": "resolve", "name": name})
         if not r["ok"]:
             if "never be automated" in r["out"]: raise Stop(2, BAN)
@@ -863,7 +918,11 @@ class Halcyon:
         for delay in (.05, .1, .2, .3, .45, .6, .8, 1, 1):
             if time.monotonic() >= deadline: break
             time.sleep(delay)
-            if not self.read(100)["ok"]: continue
+            try:
+                if not self.read(100)["ok"]: continue
+            except Stop as e:
+                if e.code == 1 and e.msg == "Page changed; look again": continue
+                raise
             front = self.front_lines()
             if want:
                 if any(want in e.casefold() and e not in before for e in front):
@@ -875,13 +934,17 @@ class Halcyon:
     # ---- looking ----
     def read(self, settle=0):
         r = self.ax.ask({"op": "look", "settle": settle, "limit": 400, **({"find": self.find} if self.find else {})}, 40)
+        if getattr(self.a, "cdp", ""):
+            if not r["ok"]: raise Stop(1, r.get("out", "CDP read failed"))
+            if NEVER.search(r["url"]): raise Stop(2, BAN)
+            if BLOCKED.search(r["url"]): raise Stop(3, "CDP 目标页面受保护。")
         self.elems, self.labels, self.menus, self.cut = r.get("elems", []), r.get("labels", []), r.get("menus", []), r.get("cut")
         if not self.find: self.page = " ".join(filter(PAGE.match, self.elems[:120]))
         if not self.find:  # only the front window, so a page behind it cannot stand in for it
             front = self.front_lines()
             self.here = " ".join(front[:1] + [e for e in front if PAGE.match(e) and not e.startswith("Window ")][:1])
         self.dirty, self.spots, self.first, self.blind = False, [], len(self.elems), ""
-        if r["ok"] and (self.seeing or (not self.find and sum('"' in e and not FRAME.match(e) for e in self.elems) < 5)): self.glance()
+        if r["ok"] and not getattr(self.a, "cdp", "") and (self.seeing or (not self.find and sum('"' in e and not FRAME.match(e) for e in self.elems) < 5)): self.glance()
         return r
 
     def glance(self):
@@ -934,6 +997,8 @@ class Halcyon:
         """(element number, problem). A label must be unique; an id must still name the same thing."""
         label, ident = str(s.get("label") or ""), re.sub(r"\D", "", str(s.get("id") or ""))
         same = [i for i, l in enumerate(self.labels) if label and l == label] or [i for i, l in enumerate(self.labels) if plain(label) and plain(l) == plain(label)]
+        if getattr(self, "plan", None):
+            same = self.matching({"label": label, "role": s.get("_role")})
         href = str(s.get("href") or "") if s["do"] == "press" else ""
         if href:
             same = [i for i in same if link_target(self.elems[i]) == href]
@@ -1135,6 +1200,8 @@ class Halcyon:
     def run_step(self, s):
         do = s["do"]; text, problem = self.guard(s)
         if problem: return False, problem
+        if getattr(self.a, "cdp", "") and do not in ("press", "set", "find", "note", "wait", "ask"):
+            return False, "CDP only supports reading, press and set on the bound page"
         if do == "ask": raise Stop(5, text)
         if do == "wait": time.sleep(1); self.dirty = True; return True, "waited"
         if do == "find": self.find = text; return True, "searching"
@@ -1204,6 +1271,13 @@ class Halcyon:
             n, problem = self.locate(s); s["_"] = str(s.get("label") or s.get("id") or "")
             if problem: return False, problem
             label = s["_"] = self.elems[n]
+            if s.get("_ensure"):
+                if self.satisfied(s["_ensure"]): return True, "verified state"
+                if label != s["_before"]: return False, "control changed before execution"
+            if getattr(self.a, "cdp", "") and link_target(label):
+                dest = link_target(label)
+                if NEVER.search(dest): raise Stop(2, BAN)
+                if BLOCKED.search(dest): raise Stop(3, "CDP 目标链接受保护。")
         what = f"{self.name} · {do} {label} {text!r}" if text else f"{self.name} · {do} {label}"
         why, drawn = need(self.title, s, label, self.page), self.spot(n)
         if drawn and do != "scroll":
@@ -1258,6 +1332,9 @@ class Halcyon:
             self.last_press = (key, self.calls, before)
         if r["ok"] and do == "press" and (target or s.get("expect")):
             return self.verify_result(before, target, s.get("expect"))
+        if r["ok"] and do in ("press", "set"):
+            check = self.infer_check(do, label, self.labels[n], text)
+            if check: return self.check_all([check])
         time.sleep(.03)
         return r["ok"], r.get("out", "")
 
@@ -1289,11 +1366,94 @@ class Halcyon:
         if not self.a.quiet: print(self.mask(re.sub(r"\s+", " ", line))[:900 if self.saved is not None else 400], flush=True)
         return ok, out
 
+    def infer_check(self, op, line, name, text):
+        if not name: return None
+        role = line.split(" ", 1)[0]
+        base = {"role": role, "label": name}
+        if op == "set" and (" = " in line or getattr(self, "plan", None) or getattr(self.a, "cdp", "")):
+            return dict(base, value=text)
+        if op == "press" and role == "Tab": return dict(base, selected="true")
+        if op == "press" and role in ("CheckBox", "Switch"):
+            m = re.search(r' = "([01])"', line)
+            if m: return dict(base, value="0" if m[1] == "1" else "1")
+
+    def matching(self, c):
+        return [i for i, e in enumerate(self.front_lines()) if self.labels[i] == c["label"]
+                and (not c.get("role") or e.startswith(c["role"] + " "))]
+
+    def satisfied(self, c):
+        front = self.front_lines()
+        if "url" in c:
+            return any(address_matches(c["url"], m[1]) for e in front if PAGE.match(e) and
+                       not e.startswith("Window ") for m in [re.search(r' = "([^"]+)"', e)] if m)
+        if "text" in c: return any(c["text"] in e for e in front)
+        indexes = self.matching(c)
+        if len(indexes) != 1: return False
+        line = front[indexes[0]]
+        if "selected" in c: return line.endswith(" (selected)")
+        return line.split(" ", 1)[-1] in (f'"{c["label"]}" = "{c["value"]}"',
+                                          f'"{c["label"]}" = "{c["value"]}" (selected)')
+
+    def check_all(self, checks, current=False):
+        """Poll observations only. Never replay an action to get a passing result."""
+        self.find = ""
+        end = time.monotonic() + 3
+        for delay in (0, .05, .1, .2, .35, .5, .7, .9):
+            if time.monotonic() > end: break
+            if os.path.exists(HALT) and os.path.getmtime(HALT) > self.began: raise Stop(130, "已停止。")
+            if delay: time.sleep(delay)
+            if not (current and not delay) and not self.read()["ok"]: continue
+            if all(self.satisfied(c) for c in checks): return True, "verified state"
+        return False, "state not verified; no action was replayed"
+
+    def execute_plan(self, steps):
+        for step in steps:
+            op = step["do"]
+            if self.dirty and not self.read()["ok"]: return 1
+            if op == "read":
+                indexes = self.matching(step)
+                if len(indexes) != 1: raise Stop(1, "读取目标不唯一或不可见。")
+                print(self.mask(self.elems[indexes[0]]))
+                continue
+            if op in ("ensure", "assert"):
+                c = {k: v for k, v in step.items() if k not in ("do", "risky")}
+                if op == "assert":
+                    if not self.check_all([c], current=True)[0]: raise Stop(1, "中间核验失败。")
+                    continue
+                if self.satisfied(c):
+                    if not self.a.quiet: print("already satisfied")
+                    continue
+                indexes = self.matching(c)
+                if len(indexes) != 1: raise Stop(1, "目标不唯一或不可见。")
+                role = self.elems[indexes[0]].split(" ", 1)[0]
+                action = {"do": "press", "label": c["label"], "risky": step.get("risky", False)}
+                if role in ("TextField", "TextArea", "ComboBox") and "value" in c:
+                    action.update(do="set", text=c["value"])
+                elif role in ("CheckBox", "Switch") and c.get("value") in ("0", "1"):
+                    if not self.satisfied(dict(c, value="1" if c["value"] == "0" else "0")):
+                        raise Stop(1, "开关状态不可读。")
+                elif role != "Tab" or "selected" not in c: raise Stop(2, "不支持此目标状态。")
+                action["_role"], action["_ensure"], action["_before"] = role, c, self.elems[indexes[0]]
+                if not self.step(action)[0]: return 1
+                if not self.a.dry_run and not self.check_all([c], current=not self.dirty)[0]: return 1
+            elif not self.step(dict(step))[0]: return 1
+        if self.a.dry_run: return 0
+        if not self.check_all(self.plan, current=not self.dirty)[0]: raise Stop(1, "计划最终核验失败。")
+        print(f"verified {len(self.plan)} checks")
+        return 0
+
     def by_hand(self, steps):
         """Steps chosen by the calling agent instead of a cheap model. The same safety rules apply."""
         ok, out = self.open(self.a.app)
         if not ok: raise Stop(1, out)
         last = load(LAST); self.salt, self.saved = str(last.get("salt")), last.get("marks", []) if last.get("path") == self.path else []
+        if getattr(self, "plan", None):
+            if getattr(self.a, "cdp", "") and any(s["do"] == "url" for s in steps):
+                raise Stop(2, "CDP 计划不支持 url，请使用目标页面上的链接。")
+            if not self.read()["ok"]: raise Stop(1, "无法读取计划目标。")
+            if self.a.on and not all(plain(x) in plain(self.here) for x in self.a.on):
+                raise Stop(7, "当前窗口与计划目标不符。")
+            return self.execute_plan(steps)
         self.read(300)
         for s in steps:
             if s["do"] in ("done", "ask"): continue
@@ -1671,7 +1831,7 @@ def apply_update(target_dir=None, repo=REPO):
     check_https(zip_url, False)
     req = urllib.request.Request(zip_url, headers={"User-Agent": f"halcyon/{__version__}"})
     raw = urllib.request.urlopen(req, timeout=60).read()
-    keep = ("plugin.json", "mcp_config.json", "pyproject.toml", "assets/logo.png", "rules/AGENTS.md", "skills/halcyon/SKILL.md", "SKILL.md", "README.md", "CHANGELOG.md", "ROADMAP.md", "references/models.md", "scripts/__init__.py", "scripts/halcyon.py", "scripts/mcp-launcher.mjs", "scripts/PROTOCOL.md", "scripts/win/HalcyonWin.cs", "scripts/mac/HalcyonMac.swift")
+    keep = ("plugin.json", "mcp_config.json", "pyproject.toml", "assets/logo.png", "rules/AGENTS.md", "skills/halcyon/SKILL.md", "SKILL.md", "README.md", "CHANGELOG.md", "ROADMAP.md", "references/models.md", "scripts/__init__.py", "scripts/halcyon.py", "scripts/mcp-launcher.mjs", "scripts/chrome.mjs", "scripts/PROTOCOL.md", "scripts/win/HalcyonWin.cs", "scripts/mac/HalcyonMac.swift")
     updated = []
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
         prefix = zf.namelist()[0].split("/")[0] + "/"
@@ -1856,6 +2016,18 @@ HALCYON_TOOLS = [
         "inputSchema": {"type": "object", "properties": {}},
     },
 ]
+for _tool in HALCYON_TOOLS:
+    if _tool["name"] in ("halcyon_look", "halcyon_do", "halcyon_run"):
+        _props = _tool["inputSchema"]["properties"]
+        _props["cdp"] = {"type": "string", "description": "Explicit local Chrome port:targetId (DOM only)"}
+        if _tool["name"] == "halcyon_do":
+            _props["steps"]["description"] += (
+                " With verify, use ensure for a desired control state, assert for a checkpoint, "
+                "read for one labelled control, or press/set/url. Example: "
+                '{"do":"ensure","role":"Tab","label":"LabStats","selected":"true"}')
+            _props["verify"] = {"type": "array", "items": {"type": "object"},
+                                "minItems": 1, "description": "Check all on one screen: {text}, {url}, "
+                                "{role,label,value} or {role,label,selected:'true'}. Use string values."}
 _TOOL_NAMES = {t["name"] for t in HALCYON_TOOLS}
 
 
@@ -1870,6 +2042,7 @@ def openai_tools():
 def _tool_args(mode, d):
     return types.SimpleNamespace(
         _mode=mode,
+        cdp=str(d.get("cdp") or "") if mode in ("look", "do", "run") else "",
         task=str(d.get("task") or ""),
         app=d.get("app") or "",
         file=str(d.get("file") or ""),
@@ -1935,9 +2108,9 @@ def dispatch_tool(name, arguments=None):
         if isinstance(raw_steps, str):
             try: raw_steps = json.loads(raw_steps)
             except ValueError as e: return {"ok": False, "exit_code": 2, "output": f"Invalid steps JSON: {e}"}
-        if not isinstance(raw_steps, list): raw_steps = [raw_steps]
-        steps = [x for x in map(tidy, raw_steps) if x]
-        if not steps: return {"ok": False, "exit_code": 2, "output": "No executable steps provided."}
+        if "verify" in d: raw_steps = {"steps": raw_steps, "verify": d["verify"]}
+        try: steps, checks = local_steps(raw_steps)
+        except Stop as e: return {"ok": False, "exit_code": e.code, "output": e.msg}
 
     buf = io.StringIO()
     h, code, msg, lock = None, 1, "", None
@@ -1957,7 +2130,9 @@ def dispatch_tool(name, arguments=None):
                     raise Stop(6, "No routing model configured; use halcyon_look and halcyon_do.")
                 lock = None if mode == "watch" and not a.app else one_at_a_time()
                 h = (Watcher if mode == "watch" else Player if mode == "play" else Halcyon)(a, api)
-                if mode == "do": h.mask.known = json.dumps(steps, ensure_ascii=False).lower()
+                if mode == "do":
+                    h.plan = checks
+                    h.mask.known = json.dumps(steps, ensure_ascii=False).lower()
                 if mode == "run": h.go()
                 if mode == "play": h.play()
                 if mode == "watch": h.watch(); code, msg = 0, h.done
@@ -1966,7 +2141,8 @@ def dispatch_tool(name, arguments=None):
                     if not ok: raise Stop(1, out)
                     h.find = a.find; h.show(); code = 0
                 if mode == "do":
-                    code = h.by_hand(steps); print("--- 现在的界面"); h.show()
+                    code = h.by_hand(steps)
+                    if not h.plan: print("--- 现在的界面"); h.show()
         except Stop as s:
             code, msg = s.code, s.msg
         except SystemExit as e:
@@ -2222,7 +2398,7 @@ DASHBOARD_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8
 .bar-bg{width:100%;height:12px;border-radius:999px;background:var(--border);overflow:hidden;margin:10px 0 8px}.bar-fg{height:100%;background:linear-gradient(90deg,#06b6d4,#3b82f6);border-radius:999px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:12px}.sub{border:1px solid var(--border);border-radius:10px;padding:14px}.big{font-size:22px;font-weight:700;margin:4px 0}
 table{width:100%;border-collapse:collapse;margin-top:10px;font-size:13px}th,td{padding:8px 6px;border-bottom:1px solid var(--border);text-align:left}th.r,td.r{text-align:right}
-</style></head><body><div class="wrap"><div class="card"><div class="row"><div style="font-size:18px;font-weight:700">Halcyon 实时额度看板 <span id="ver" class="badge mono">v5.1.1</span> <span id="month" class="muted mono"></span></div><span id="status" class="badge ok">● 实时刷新 (2s)</span></div>
+</style></head><body><div class="wrap"><div class="card"><div class="row"><div style="font-size:18px;font-weight:700">Halcyon 实时额度看板 <span id="ver" class="badge mono">v5.2.0</span> <span id="month" class="muted mono"></span></div><span id="status" class="badge ok">● 实时刷新 (2s)</span></div>
 <div style="margin-top:16px"><div class="row"><span class="muted">付费层预估消费 / 月度预算上限</span><span id="budgetTxt" class="mono" style="font-weight:700">-</span></div><div class="bar-bg"><div id="bar" class="bar-fg" style="width:1%"></div></div><div class="row muted"><span id="remTxt" class="mono"></span><span id="policyTxt"></span></div></div>
 <div class="grid"><div class="sub"><div class="row"><b>免费层</b><span id="freeState" class="ok"></span></div><div class="big mono">$0.00</div><div id="freeStats" class="muted mono"></div></div><div class="sub"><div class="row"><b>付费层</b><span id="paidState" class="ok"></span></div><div id="paidUsd" class="big mono">$0.0000</div><div id="paidStats" class="muted mono"></div></div></div></div>
 <div class="card"><div class="row"><b>按模型明细</b><span id="updated" class="muted mono"></span></div><table><thead><tr><th>路由 / 模型</th><th class="r">调用</th><th class="r">输入</th><th class="r">输出</th><th class="r">预估费用</th></tr></thead><tbody id="rows" class="mono"></tbody></table></div></div>
@@ -2322,7 +2498,8 @@ def main():
         p.add_argument("--start", help="从哪里开始看，如 12:30"); p.add_argument("--end", help="看到哪里"); p.add_argument("--frames", type=int, default=300, help="最多看多少个画面；越多越细，也越慢"); p.add_argument("--size", type=int, default=768, help="发给模型的画面最长边")
         p.add_argument("--subtitles", help="字幕文件（.srt 或 .vtt）；同名字幕会自动使用"); p.add_argument("--save", help="把时间线存成文件"); p.add_argument("--notes", help="用以前存的时间线回答，不再看视频")
         p.add_argument("--minutes", type=float, default=10, help="看窗口多少分钟"); p.add_argument("--every", type=float, default=2, help="看窗口时每几秒看一眼")
-    if mode == "do": p.add_argument("steps", help="JSON 数组，或 - 从标准输入读，或 @文件")
+    if mode in ("look", "do", "run"): p.add_argument("--cdp", help="Chrome 本机端口:标签页ID，仅使用 DOM")
+    if mode == "do": p.add_argument("steps", help="JSON 数组或 {steps,verify} 计划，支持 - 和 @文件")
     if mode in ("do", "run", "play"):
         p.add_argument("--background", action="store_true", default=None, help="后台零抢鼠标模式（Windows PostMessage，不移动物理鼠标）")
         p.add_argument("--input", dest="input_mode", choices=("virtual", "gamepad", "physical"), default=None, help="输入通道：virtual 虚拟鼠标/键（play 默认）/ gamepad 虚拟 Xbox 360 手柄 / physical 物理输入")
@@ -2372,15 +2549,14 @@ def main():
             raw = sys.stdin.read() if a.steps == "-" else open(a.steps[1:], encoding="utf-8-sig").read() if a.steps.startswith("@") else a.steps
             try: steps = json.loads(raw.lstrip("\ufeff"))
             except ValueError as e: raise Stop(2, f"步骤不是有效的 JSON：{e}")
-            steps = [x for x in map(tidy, steps if isinstance(steps, list) else [steps]) if x]
-            if not steps: raise Stop(2, "没有可执行的步骤。")
+            steps, checks = local_steps(steps)
         api = provider() if mode in ("run", "watch", "play") else None
         if mode == "watch" and not (a.file or a.app or a.notes): raise Stop(2, "请给出视频文件，或用 --app 指定要看的窗口。")
         if mode == "watch" and not api: raise Stop(6, "看视频需要一个能看图的模型。请按 references/models.md 配置，例如设置 GEMINI_API_KEY。")
         if mode == "play" and not api: raise Stop(6, "游戏模式需要一个能看图的模型。请按 references/models.md 配置，例如设置 GEMINI_API_KEY。")
         if mode == "run" and not api: raise Stop(6, "没有配置便宜模型。改用 look 和 do 自己操作，或按 references/models.md 配置。")
         lock = None if mode == "watch" and not a.app else one_at_a_time(); h = (Watcher if mode == "watch" else Player if mode == "play" else Halcyon)(a, api)
-        if mode == "do": h.mask.known = raw.lower()
+        if mode == "do": h.mask.known, h.plan = raw.lower(), checks
         if mode == "run": h.go()
         if mode == "play": h.play()
         if mode == "watch": h.watch(); code, msg = 0, h.done
@@ -2388,7 +2564,9 @@ def main():
             ok, out = h.open(a.app)
             if not ok: raise Stop(1, out)
             h.find = a.find; h.show(); code = 0
-        if mode == "do": code = h.by_hand(steps); print("--- 现在的界面"); h.show()
+        if mode == "do":
+            code = h.by_hand(steps)
+            if not h.plan: print("--- 现在的界面"); h.show()
     except Stop as s: code, msg = s.code, s.msg
     except KeyboardInterrupt: code, msg = 130, "已停止。"
     if h: msg = h.mask(msg)

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.png" width="128" height="128" alt="Halcyon anime kingfisher logo" />
+  <img src="assets/logo.png" width="128" height="128" alt="Halcyon anime mascot avatar" />
 </p>
 
 # Halcyon · 翠鸟

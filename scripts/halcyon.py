@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# -*- coding: utf-8 -*-
 """Halcyon: operates Mac and Windows apps by reading interface text instead of screenshots.
 A cheap model chooses the steps (run), or the calling agent does (look, do). Python 3.8+, no packages."""
 import argparse, base64, concurrent.futures, contextlib, hashlib, hmac, http.server, io, json, os, queue, re, secrets, shutil, subprocess, sys, threading, time, types, unicodedata, urllib.error, urllib.parse, urllib.request, zipfile

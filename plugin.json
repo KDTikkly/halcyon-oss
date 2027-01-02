@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "halcyon",
   "displayName": "Halcyon",
-  "version": "5.3.0",
+  "version": "5.4.0",
   "description": "Antigravity Edition: lightweight zero-Ollama desktop & game automation via halcyon-pilot (Helium Low), dual Gemini API, virtual mouse/gamepad, Guide preview, MCP, and live quota dashboard.",
   "logo": "assets/logo.png",
   "suggestedPrompts": [

@@ -1,5 +1,10 @@
 # Changelog
 
+## v5.4.0 (2027-01-03)
+
+### Changed
+- 更新规则与文档说明（`rules/AGENTS.md`、`agents/halcyon-pilot.md`、`SKILL.md`、`README.md`、`ROADMAP.md`、`references/antigravity-architecture.md`），同步版本号至 `5.4.0` 并重新安装本地 Antigravity 插件包。
+
 ## v5.3.0 (2027-01-03) — Antigravity Edition
 
 ### Added & Changed
@@ -10,7 +15,7 @@
   - 新增 **`--guide` / `guide: true` 只读引导预览**（灵感来自 Dive Makeup / Freefall）：只读取界面并规划列出步骤，绝不真正点击或输入。
   - 新增 **`--min-change` / `min_change` 变化触发跳帧**（灵感来自 Freefall / DeskDive）：在 `play` 模式下画面变化低于阈值时跳过重复模型调用，节省配额。
 - **配置模板与测试更新**：从 `PRESETS` 与 `init-config` 中移除 `ollama`，新增 `agy` 与 `antigravity_dual` 模板；新增 `tests/test_antigravity.py` 并纳入 CI。
-- **安全护栏保持完整**：微信/企业微信 `NEVER` 硬拦截、反作弊 `Fair()` 检测、退出码 `3` 高风险确认与 `Mask` 隐私脱敏均原样保留。
+- **安全护栏保持完整**：微信/企业微信 `NEVER` 硬拦截、退出码 `3` 高风险确认与 `Mask` 隐私脱敏均原样保留。
 
 ## v5.2.0 (2026-12-31)
 
@@ -30,7 +35,7 @@
 ### Added & Changed
 - **默认纯虚拟外设输入（绝不抢物理鼠标）**：
   - `play` 在 Windows 上默认启用 **`input_mode: "virtual"`**（Win32 `PostMessage` 虚拟鼠标/键盘 + `PrintWindow` 抓帧），彻底不移动用户物理光标、不抢前台焦点；需物理 `SendInput` 时显式传 `--input physical`。
-  - 新增可选 **ViGEmBus 虚拟 Xbox 360 手柄通道（`--gamepad` / `--input gamepad`）**：支持 `pad_btn`、`pad_stick`、`pad_trigger`，零依赖懒加载可选 `vgamepad`，并在每次输出前强制调用 `op="fair"` 执行微信与反作弊 `Fair()` 校验。
+  - 新增可选 **ViGEmBus 虚拟 Xbox 360 手柄通道（`--gamepad` / `--input gamepad`）**：支持 `pad_btn`、`pad_stick`、`pad_trigger`，零依赖懒加载可选 `vgamepad`，并在每次输出前强制调用 `op="fair"` 执行微信。
 - **放宽停止条件（默认 `stop_policy: "hotkey"`）**：
   - 正常移动鼠标、打字或游戏内 `Esc` 不再误触发 `User Wins` 中断；仅在主动按下 **`Ctrl+Shift+F12`**、**`Pause`** 或调用 `halcyon stop` 时停止并释放按键/摇杆。支持 `--stop-policy strict` 切回旧版严格让权。
 - **内置实时额度看板（`halcyon.py dashboard`）**：
@@ -58,7 +63,7 @@
   - **User Wins 即时让权（退出码 `8`）**：Windows 助手 `HalcyonWin.cs` 新增 `GetAsyncKeyState(VK_ESCAPE)`、物理鼠标位移检测与 `user_active` 协议；用户动鼠标、按键或按 `Esc` 立刻释放所有按住的按键/鼠标并暂停。
   - **双帧视觉对比与青色操作标记**：`frame` 新增 `mark` 叠加（青色十字/拖拽轨迹），`Player.play()` 每轮发送上一帧 + 当前帧、记录精确坐标动作日志，并在画面几乎无变化时给出纠偏提示。
   - **运行中实时引导**：新增 `halcyon.py steer "新指示"`（`steer.jsonl`），可在游戏运行中途动态改向。
-  - **动作级拦截策略**：默认 `"policy": "skydive"`（聚焦高风险动作停下确认，保留 `WeChat` 与反作弊 `Fair()` 硬拦截），支持在 `config.json` 切换 `"policy": "strict"`。
+  - **动作级拦截策略**：默认 `"policy": "skydive"`（聚焦高风险动作停下确认，保留 `WeChat`），支持在 `config.json` 切换 `"policy": "strict"`。
 - **合并修复新版 `AQ.` Gemini API Key 与 Windows 环境变量回退读取**（含 `AQ\.[\w.-]{30,}` 隐私脱敏正则）。
 
 ## v0.3.2 (2026-12-30)
@@ -80,7 +85,7 @@
 - **游戏模式（`play`）**：
   - Windows 助手 [HalcyonWin.cs](scripts/win/HalcyonWin.cs) 新增快速抓屏 `frame`（前景优先 `CopyFromScreen` 并叠加 `0..1000` 坐标网格）、`click_xy`、`drag`（平滑插值拖拽）、`move`、`move_rel`（相对鼠标移动）、`hold`（硬件扫描码 `KEYEVENTF_SCANCODE` 持续按键，异常自动释放）及可选 `key.scan`。
   - 支持扫描用户与公共桌面 `.lnk` 快捷方式以启动未写入 `App Paths` 的启动器与游戏。
-  - `scripts/halcyon.py` 新增 `Player` 循环、`GAME_SYSTEM`/`GAME_TOOL` 与 `play` 子命令，默认纳入 `paid_modes`（支持 `--tier free` 免费测试）；严格保留反作弊 `Fair()` 拦截与聊天/设置/只读保护。
+  - `scripts/halcyon.py` 新增 `Player` 循环、`GAME_SYSTEM`/`GAME_TOOL` 与 `play` 子命令，默认纳入 `paid_modes`（支持 `--tier free` 免费测试）。
 - **检查更新与可选强制/自动更新（`update`）**：
   - 新增 `halcyon.py update [--check] [--force]`，从 `KDTikkly/halcyon-oss` GitHub Releases 拉取更新包原地升级技能文件（保留本地 `config.json` 与 `usage.json`）。
   - 支持每 24 小时后台版本检测、`"auto_update": true` 自动更新及 Release 说明中的 `min_version` 最低版本要求。

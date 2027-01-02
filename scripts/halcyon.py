@@ -4,7 +4,7 @@
 A cheap model chooses the steps (run), or the calling agent does (look, do). Python 3.8+, no packages."""
 import argparse, base64, concurrent.futures, contextlib, hashlib, hmac, http.server, io, json, os, queue, re, secrets, shutil, subprocess, sys, threading, time, types, unicodedata, urllib.error, urllib.parse, urllib.request, zipfile
 
-__version__ = "5.3.0"
+__version__ = "5.4.0"
 REPO = "KDTikkly/halcyon-oss"
 WIN, HERE = sys.platform == "win32", os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~/.halcyon"); BIN, CONFIG = os.path.join(HOME, "bin"), os.environ.get("HALCYON_CONFIG") or os.path.join(HOME, "config.json")
@@ -2500,7 +2500,7 @@ DASHBOARD_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8
 .bar-bg{width:100%;height:12px;border-radius:999px;background:var(--border);overflow:hidden;margin:10px 0 8px}.bar-fg{height:100%;background:linear-gradient(90deg,#06b6d4,#3b82f6);border-radius:999px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:12px}.sub{border:1px solid var(--border);border-radius:10px;padding:14px}.big{font-size:22px;font-weight:700;margin:4px 0}
 table{width:100%;border-collapse:collapse;margin-top:10px;font-size:13px}th,td{padding:8px 6px;border-bottom:1px solid var(--border);text-align:left}th.r,td.r{text-align:right}
-</style></head><body><div class="wrap"><div class="card"><div class="row"><div style="font-size:18px;font-weight:700">Halcyon 实时额度看板 <span id="ver" class="badge mono">v5.3.0</span> <span id="month" class="muted mono"></span></div><span id="status" class="badge ok">● 实时刷新 (2s)</span></div>
+</style></head><body><div class="wrap"><div class="card"><div class="row"><div style="font-size:18px;font-weight:700">Halcyon 实时额度看板 <span id="ver" class="badge mono">v5.4.0</span> <span id="month" class="muted mono"></span></div><span id="status" class="badge ok">● 实时刷新 (2s)</span></div>
 <div style="margin-top:16px"><div class="row"><span class="muted">付费层预估消费 / 月度预算上限</span><span id="budgetTxt" class="mono" style="font-weight:700">-</span></div><div class="bar-bg"><div id="bar" class="bar-fg" style="width:1%"></div></div><div class="row muted"><span id="remTxt" class="mono"></span><span id="policyTxt"></span></div></div>
 <div class="grid"><div class="sub"><div class="row"><b>免费层</b><span id="freeState" class="ok"></span></div><div class="big mono">$0.00</div><div id="freeStats" class="muted mono"></div></div><div class="sub"><div class="row"><b>付费层</b><span id="paidState" class="ok"></span></div><div id="paidUsd" class="big mono">$0.0000</div><div id="paidStats" class="muted mono"></div></div></div></div>
 <div class="card"><div class="row"><b>按模型明细</b><span id="updated" class="muted mono"></span></div><table><thead><tr><th>路由 / 模型</th><th class="r">调用</th><th class="r">输入</th><th class="r">输出</th><th class="r">预估费用</th></tr></thead><tbody id="rows" class="mono"></tbody></table></div></div>

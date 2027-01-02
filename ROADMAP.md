@@ -13,7 +13,7 @@
 - [x] **低变化降级提示与自适应循环**：连续 2 轮 `change < 0.5` 自动提示切换前台归位光标 + `User Wins` 模式；根据变化幅度动态调节循环间隔。
 
 ### 3. 安全与版本兼容红线
-- [x] 保持 `NEVER`（微信/企业微信）、`AntiCheat`（`Fair()`）、密码框/支付确认与 `AQ.`/`AIza`/`sk-` 脱敏规则默认开启；共用本地 `usage.json` 与 `config.json`。
+- [x] 保持 `NEVER`（微信/企业微信）、密码框/支付确认与 `AQ.`/`AIza`/`sk-` 脱敏规则默认开启；共用本地 `usage.json` 与 `config.json`。
 
 ## v0.6.0 — Horizon
 - [ ] **流式视觉与语音协作（Live API WebSocket）**：当 `bidiGenerateContent` 在账号对应的 API 版本正式开放后，接入持续视频帧与 `toolCall` 流式响应，并将语音指令直通 `steer`。

@@ -2,7 +2,7 @@
 name: halcyon
 description: Operates desktop apps on macOS and Windows by reading interface text, plays non-anti-cheat canvas games, and answers questions about long video files. Exposes bundled MCP tools (halcyon_look, halcyon_do, halcyon_run, halcyon_play, halcyon_watch, halcyon_steer, halcyon_usage, halcyon_stop), the lightweight halcyon-pilot subagent, and CLI fallbacks. Use when the user asks to do something inside a desktop app, says 操作电脑、点一下、打开应用、填表、看看界面上写了什么、看视频、总结视频, or invokes /halcyon or --halcyon for quota usage. Don't use for web pages the built-in browser can handle or for WeChat.
 ---
-# Halcyon（翠鸟）v5.3.0 · Antigravity Edition
+# Halcyon（翠鸟）v5.4.0 · Antigravity Edition
 
 专为 Google Antigravity 打造的轻量级版本（`antigravity` 分支）：**零 Ollama、零本地 Qwen / GGUF / 语音依赖**，原生对接 Antigravity 子 Agent 与 `agy` CLI 便宜模型，同时兼容双 Gemini API（免费优先 / `$10/月` 兜底）。
 
@@ -36,7 +36,7 @@ description: Operates desktop apps on macOS and Windows by reading interface tex
 2. 生成紧凑的交互式内联 HTML 面板 `halcyon-usage.html` 到当前对话 artifact 目录（`UserFacing: true`、`RequestFeedback: false`，高度 <= 450px，语义主题变量 + Tailwind CSS），展示付费层已用/预算、剩余额度、免费层调用统计与按模型明细。
 3. 用 `<agent-embed src="file:///<artifact_path>/halcyon-usage.html"></agent-embed>` 内联嵌入对话。
 
-## 模型路由与新能力（v5.3.0）
+## 模型路由与新能力（v5.4.0）
 
 - **路由层级（`--tier auto|agy|free|paid`）**：
   - `auto`（默认）：若已配置双 Gemini API（免费层 / 付费层），优先免费层并在受限/失败时兜底付费层；否则零配置自动走 `agy` CLI 的 `gemini-helium-low` 便宜模型（无需 Ollama）。

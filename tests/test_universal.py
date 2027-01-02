@@ -3,7 +3,7 @@ import http.server, io, json, os, queue, re, struct, sys, tempfile, threading, t
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 sys.dont_write_bytecode = True
-import halcyon as h
+import alcedra as h
 
 bad = []
 def check(name, ok):
@@ -82,17 +82,17 @@ try:
         check("mcp ping ok", h.handle_mcp_message({"jsonrpc": "2.0", "id": 2, "method": "ping"}) == {"jsonrpc": "2.0", "id": 2, "result": {}})
         tl = h.handle_mcp_message({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
         tool_names = [x["name"] for x in tl["result"]["tools"]]
-        check("mcp tools/list has all 8 tools", set(tool_names) == {"halcyon_look", "halcyon_do", "halcyon_run", "halcyon_play", "halcyon_watch", "halcyon_steer", "halcyon_usage", "halcyon_stop"})
-        tu = h.handle_mcp_message({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "halcyon_usage", "arguments": {}}})
-        check("mcp tools/call halcyon_usage", not tu["result"]["isError"] and json.loads(tu["result"]["content"][0]["text"])["version"] == h.__version__)
-        ts = h.handle_mcp_message({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "halcyon_steer", "arguments": {"text": "向右移动"}}})
-        check("mcp tools/call halcyon_steer writes jsonl", not ts["result"]["isError"] and "向右移动" in open(h.STEER, encoding="utf-8").read())
-        tst = h.handle_mcp_message({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "halcyon_stop", "arguments": {}}})
-        check("mcp tools/call halcyon_stop creates halt file", not tst["result"]["isError"] and os.path.exists(h.HALT))
+        check("mcp tools/list has all 9 alcedra tools", set(tool_names) == {"alcedra_look", "alcedra_do", "alcedra_guide", "alcedra_run", "alcedra_play", "alcedra_watch", "alcedra_steer", "alcedra_usage", "alcedra_stop"})
+        tu = h.handle_mcp_message({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "alcedra_usage", "arguments": {}}})
+        check("mcp tools/call alcedra_usage", not tu["result"]["isError"] and json.loads(tu["result"]["content"][0]["text"])["version"] == h.__version__)
+        ts = h.handle_mcp_message({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "alcedra_steer", "arguments": {"text": "向右移动"}}})
+        check("mcp tools/call alcedra_steer writes jsonl", not ts["result"]["isError"] and "向右移动" in open(h.STEER, encoding="utf-8").read())
+        tst = h.handle_mcp_message({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "alcedra_stop", "arguments": {}}})
+        check("mcp tools/call alcedra_stop creates halt file", not tst["result"]["isError"] and os.path.exists(h.HALT))
         os.remove(h.HALT)
         tunk = h.handle_mcp_message({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "nope", "arguments": {}}})
         check("mcp unknown tool sets isError", tunk["result"]["isError"] is True)
-        twc = h.dispatch_tool("halcyon_look", {"app": "WeChat"})
+        twc = h.dispatch_tool("alcedra_look", {"app": "WeChat"})
         check("mcp dispatch refuses WeChat with exit 2", not twc["ok"] and twc["exit_code"] == 2)
 
         # 3. REST Bridge & HTTP MCP on 127.0.0.1:0
@@ -108,15 +108,15 @@ try:
             st, _ = http_req(f"{base}/v1/tools")
             check("REST /v1/tools rejects missing bearer", st == 401)
             st, body = http_req(f"{base}/v1/tools", token=tok)
-            check("REST /v1/tools returns OpenAI schemas", st == 200 and len(body["tools"]) == 8 and body["tools"][0]["type"] == "function")
+            check("REST /v1/tools returns OpenAI schemas", st == 200 and len(body["tools"]) == 9 and body["tools"][0]["type"] == "function")
             st, body = http_req(f"{base}/v1/usage", token=tok)
             check("REST /v1/usage returns summary", st == 200 and body["version"] == h.__version__)
             st, body = http_req(f"{base}/v1/steer", method="POST", body={"text": "点击中间"}, token=tok)
             check("REST /v1/steer ok", st == 200 and body["ok"] is True)
-            st, body = http_req(f"{base}/v1/execute", method="POST", body={"id": "call_1", "function": {"name": "halcyon_usage", "arguments": "{}"}}, token=tok)
+            st, body = http_req(f"{base}/v1/execute", method="POST", body={"id": "call_1", "function": {"name": "alcedra_usage", "arguments": "{}"}}, token=tok)
             check("REST /v1/execute OpenAI tool_call ok", st == 200 and body["ok"] is True and body["tool_call_id"] == "call_1")
             st, body = http_req(f"{base}/mcp", method="POST", body={"jsonrpc": "2.0", "id": 11, "method": "tools/list"}, token=tok)
-            check("HTTP /mcp tools/list ok", st == 200 and len(body["result"]["tools"]) == 8)
+            check("HTTP /mcp tools/list ok", st == 200 and len(body["result"]["tools"]) == 9)
             st, _ = http_req(f"{base}/mcp", method="POST", body={"jsonrpc": "2.0", "method": "notifications/initialized"}, token=tok)
             check("HTTP /mcp notification returns 202", st == 202)
             st, body = http_req(f"{base}/v1/stop", method="POST", body={}, token=tok)
@@ -224,14 +224,14 @@ try:
         check("scripts/mcp-launcher.mjs exists", os.path.exists(os.path.join(ROOT, "scripts", "mcp-launcher.mjs")))
         rules_txt = open(os.path.join(ROOT, "rules", "AGENTS.md"), encoding="utf-8").read()
         check("rules/AGENTS.md has no YAML frontmatter", not rules_txt.startswith("---"))
-        sk_txt = open(os.path.join(ROOT, "skills", "halcyon", "SKILL.md"), encoding="utf-8").read()
-        check("skills/halcyon/SKILL.md name matches folder", bool(re.search(r"^name:\s*halcyon\s*$", sk_txt, re.M)))
-        agent_path = os.path.join(ROOT, "agents", "halcyon-pilot.md")
-        check("agents/halcyon-pilot.md exists with name", os.path.exists(agent_path) and bool(re.search(r"^name:\s*halcyon-pilot\s*$", open(agent_path, encoding="utf-8").read(), re.M)))
-        run_tool = next(x for x in tl["result"]["tools"] if x["name"] == "halcyon_run")
-        check("halcyon_run supports agy tier and guide preview", run_tool["inputSchema"]["properties"]["tier"]["enum"] == ["auto", "agy", "free", "paid"] and "guide" in run_tool["inputSchema"]["properties"])
+        sk_txt = open(os.path.join(ROOT, "skills", "alcedra", "SKILL.md"), encoding="utf-8").read()
+        check("skills/alcedra/SKILL.md name matches folder", bool(re.search(r"^name:\s*alcedra\s*$", sk_txt, re.M)))
+        agent_path = os.path.join(ROOT, "agents", "alcedra-pilot.md")
+        check("agents/alcedra-pilot.md exists with name", os.path.exists(agent_path) and bool(re.search(r"^name:\s*alcedra-pilot\s*$", open(agent_path, encoding="utf-8").read(), re.M)))
+        run_tool = next(x for x in tl["result"]["tools"] if x["name"] == "alcedra_run")
+        check("alcedra_run supports agy tier and guide preview", run_tool["inputSchema"]["properties"]["tier"]["enum"] == ["auto", "agy", "free", "paid"] and "guide" in run_tool["inputSchema"]["properties"])
         pyp_txt = open(os.path.join(ROOT, "pyproject.toml"), encoding="utf-8").read()
-        check("pyproject.toml version matches halcyon.__version__", f'version = "{h.__version__}"' in pyp_txt)
+        check("pyproject.toml version matches PEP 440 1.0.0b1", f'version = "{h.__pep440_version__}"' in pyp_txt)
 finally:
     h.CONFIG, h.USAGE, h.STATE, h.HALT, h.STEER, h.SERVER_TOKEN = orig_paths
     for k, v in orig_env.items():

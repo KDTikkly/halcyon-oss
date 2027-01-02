@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Zero-dependency Antigravity CLI (`agy`) cheap-model backend for Halcyon (no Ollama required)."""
+"""Zero-dependency Antigravity CLI (`agy`) cheap-model backend for Alcedra (no Ollama required)."""
 import json
 import os
 import re

@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "halcyon-desktop": {
+    "alcedra-desktop": {
       "command": "node",
       "args": ["${PLUGIN_ROOT}/scripts/mcp-launcher.mjs"]
     }

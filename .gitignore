@@ -3,16 +3,35 @@ __pycache__/
 *.pyc
 *.pyo
 *.pyd
+*.egg-info/
+dist/
+build/
 
-# Local secrets & runtime state
+# Local secrets, tokens & runtime state
 config.json
 usage.json
 state.json
 last.json
 stop
 lock
+*.token
+server.token
 .env
 .env.*
+.alcedra/
+.halcyon/
+
+# Local model weights, caches & logs
+*.onnx
+*.bin
+*.gguf
+*.pt
+*.pth
+*.safetensors
+models/
+cache/
+logs/
+*.log
 
 # Build artifacts & OS noise
 *.exe

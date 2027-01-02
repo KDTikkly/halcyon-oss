@@ -88,12 +88,12 @@ function snapshot(find, limit) {
     if (rows.length >= limit) { cut = true; break; }
     rows.push(row);
   }
-  globalThis.halcyonView = {rows, describe, url:location.href};
+  globalThis.alcedraView = {rows, describe, url:location.href};
   return {ok:true, elems:rows.map(r => r.line), labels:rows.map(r => r.label), cut, url:location.href};
 }
 
 function act(op, n, text) {
-  const view = globalThis.halcyonView, row = view?.rows[n], el = row?.el;
+  const view = globalThis.alcedraView, row = view?.rows[n], el = row?.el;
   if (!el || location.href !== view.url || view.describe(el)?.line !== row.line ||
       el.matches(":disabled,[aria-disabled=true]")) return {ok:false, out:"stale"};
   if (op === "set" && ["TextField","TextArea"].includes(row.role) && !el.readOnly) {
@@ -113,7 +113,7 @@ async function request(q) {
     const {frameTree:{frame}} = await call("Page.getFrameTree");
     if (!/^https?:\/\//i.test(frame.url)) throw Error("Only HTTP(S) pages supported");
     context = (await call("Page.createIsolatedWorld",
-      {frameId:frame.id, worldName:"HalcyonDOM"})).executionContextId;
+      {frameId:frame.id, worldName:"AlcedraDOM"})).executionContextId;
   } else if (!context || !["press","set"].includes(q.op)) throw Error("Unsupported DOM operation");
   const args = scan ? [q.find || "", 400] : [q.op, q.n, q.text || ""];
   const result = await call("Runtime.callFunctionOn", {

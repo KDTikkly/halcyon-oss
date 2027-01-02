@@ -3,14 +3,14 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "halcyon-oss"
-version = "5.4.0"
-description = "Antigravity Edition: lightweight zero-Ollama desktop apps, canvas games, and long videos automation via halcyon-pilot, dual Gemini API, accessibility text, local OCR, MCP, and REST."
+name = "alcedra"
+version = "1.0.0b1"
+description = "Alcedra (v1.0.0-beta): local-first desktop & Chrome DOM automation with hard safety gates, click-through Guide overlay, 4-state low-memory voice daemon, and first-class MCP."
 readme = "README.md"
 requires-python = ">=3.8"
 license = { text = "MIT" }
 authors = [{ name = "KDTikkly" }]
-keywords = ["desktop", "automation", "gui", "mcp", "ocr", "vision", "accessibility"]
+keywords = ["alcedra", "desktop", "automation", "gui", "mcp", "guide", "voice", "ocr", "accessibility"]
 dependencies = []
 
 [project.urls]
@@ -18,14 +18,15 @@ Homepage = "https://github.com/KDTikkly/halcyon-oss"
 Repository = "https://github.com/KDTikkly/halcyon-oss"
 
 [project.scripts]
-halcyon = "halcyon.halcyon:main"
+alcedra = "alcedra.alcedra:main"
+halcyon = "alcedra.halcyon:main"
 
 [tool.setuptools]
-package-dir = { "halcyon" = "scripts" }
-packages = ["halcyon"]
+package-dir = { "alcedra" = "scripts" }
+packages = ["alcedra"]
 
 [tool.setuptools.package-data]
-halcyon = [
+alcedra = [
     "PROTOCOL.md",
     "mcp-launcher.mjs",
     "chrome.mjs",

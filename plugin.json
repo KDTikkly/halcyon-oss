@@ -1,14 +1,14 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
-  "name": "halcyon",
-  "displayName": "Halcyon",
-  "version": "5.4.0",
-  "description": "Antigravity Edition: lightweight zero-Ollama desktop & game automation via halcyon-pilot (Helium Low), dual Gemini API, virtual mouse/gamepad, Guide preview, MCP, and live quota dashboard.",
+  "name": "alcedra",
+  "displayName": "Alcedra",
+  "version": "1.0.0-beta",
+  "description": "Local-first desktop & Chrome DOM automation with out-of-model hard safety gates, click-through Guide overlay, 4-state low-memory voice daemon, and first-class MCP.",
   "logo": "assets/logo.png",
   "suggestedPrompts": [
-    "Check Halcyon setup status and show this month's quota usage panel",
-    "Inspect the active desktop window with Halcyon in read-only mode",
-    "Summarize key moments and timestamps from a local video file"
+    "Run alcedra doctor and show this month's quota usage panel",
+    "Inspect the active desktop window with Alcedra in Read-Only mode",
+    "Highlight the target button on screen in Guide mode without clicking"
   ],
   "author": {
     "name": "KDTikkly",
@@ -18,11 +18,13 @@
   "repository": "https://github.com/KDTikkly/halcyon-oss",
   "license": "MIT",
   "keywords": [
+    "alcedra",
     "desktop",
     "automation",
     "gui",
     "mcp",
-    "vision",
+    "guide",
+    "voice",
     "ocr",
     "windows",
     "macos"

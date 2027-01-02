@@ -1,1 +1,1 @@
-"""Halcyon desktop automation package (zero third-party dependencies)."""
+"""Alcedra desktop automation package (zero third-party core dependencies)."""

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Cross-platform zero-dependency stdio MCP launcher for Halcyon.
+// Cross-platform zero-dependency stdio MCP launcher for Alcedra (alcedra-mcp).
 import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const script = path.join(here, "halcyon.py");
+const script = path.join(here, "alcedra.py");
 
 function canRun(cmd, args) {
   try {
@@ -41,7 +41,7 @@ function findPython() {
 const found = findPython();
 if (!found) {
   process.stderr.write(
-    "Halcyon MCP launcher error: Python 3.8+ not found. Install Python 3 and retry.\n"
+    "Alcedra MCP launcher error: Python 3.8+ not found. Install Python 3 and retry.\n"
   );
   process.exit(2);
 }
@@ -61,7 +61,7 @@ for (const sig of ["SIGINT", "SIGTERM"]) {
 }
 
 child.on("error", (err) => {
-  process.stderr.write(`Halcyon MCP launcher failed: ${err.message}\n`);
+  process.stderr.write(`Alcedra MCP launcher failed: ${err.message}\n`);
   process.exit(1);
 });
 

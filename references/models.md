@@ -6,8 +6,8 @@
 
 `antigravity` 分支移除了本地 Ollama / `llama-server` / GGUF，提供两条零本地大模型、零额外 API Key 的轻量路径：
 
-- **会话内 `halcyon-pilot` 子代理**：使用 Antigravity 内置轻量模型（推荐 `Gemini Helium (Low)` / `Hydrogen (Low)` / `flash_lite`）驱动 `halcyon_look` 与 `halcyon_do`，支持 v5.2.0 确定性验证计划与 `guide: true` 只读预览。
-- **CLI / MCP `--tier agy`**：通过 `scripts/agy_model.py` 调用本地 `agy` CLI（默认 `gemini-helium-low`、`effort: "low"`、`--json-schema` 单轮 JSON 规划）。可在 `~/.halcyon/config.json` 中显式开启：
+- **会话内 `alcedra-pilot` 子代理**：使用 Antigravity 内置轻量模型（推荐 `Gemini Helium (Low)` / `Hydrogen (Low)` / `flash_lite`）驱动 `ALCEDRA_look` 与 `ALCEDRA_do`，支持 v5.2.0 确定性验证计划与 `guide: true` 只读预览。
+- **CLI / MCP `--tier agy`**：通过 `scripts/agy_model.py` 调用本地 `agy` CLI（默认 `gemini-helium-low`、`effort: "low"`、`--json-schema` 单轮 JSON 规划）。可在 `~/.alcedra/config.json` 中显式开启：
 
 ```json
 {
@@ -25,7 +25,7 @@
 设置环境变量 `GEMINI_API_KEY`，重开 Antigravity 即可。默认先用 `gemini-3.1-flash-lite`，1.5 秒没有回应时同时问 `gemini-3.5-flash-lite`，谁先答用谁。
 
 ## 双 Key 智能分流与月度预算上限（v0.2.0）
-可以在 `~/.halcyon/config.json`（Windows：`%USERPROFILE%\.halcyon\config.json`）里同时配置免费层 Key 与付费层 Key，并设置本地月度美元预算上限（建议不要把密钥直接写进文件，只写环境变量名 `key_env`）：
+可以在 `~/.alcedra/config.json`（Windows：`%USERPROFILE%\.alcedra\config.json`）里同时配置免费层 Key 与付费层 Key，并设置本地月度美元预算上限（建议不要把密钥直接写进文件，只写环境变量名 `key_env`）：
 
 ```json
 {
@@ -48,16 +48,16 @@
 - **智能路由规则**：
   - `run`（日常桌面操作）默认优先走 `free` 层；若未设置免费层 Key 或遇 `429` 限流/失败（冷却 60 秒），自动切到 `paid` 层。
   - `paid_modes`（默认 `["watch", "play"]`）与 `--send-picture`（当 `paid_for_pictures: true` 时）默认走 `paid` 层；可用 `--tier free` 手动指定走免费层。
-  - 更新策略：默认 `require_latest: true`（检测到新版本时弹窗提示“立即更新 / 退出”，拒绝或无界面环境退出码 `4`）；设 `"auto_update": true` 可自动更新；设 `"require_latest": false` 或 `HALCYON_NO_UPDATE_CHECK=1` 可暂时关闭普通新版本拦截（Release `min_version` 仍生效）。
+  - 更新策略：默认 `require_latest: true`（检测到新版本时弹窗提示“立即更新 / 退出”，拒绝或无界面环境退出码 `4`）；设 `"auto_update": true` 可自动更新；设 `"require_latest": false` 或 `ALCEDRA_NO_UPDATE_CHECK=1` 可暂时关闭普通新版本拦截（Release `min_version` 仍生效）。
   - `hedge: false` 关闭并发竞速，避免同时请求多个模型造成多余开销；且任何情况下都不会从免费层并发竞速到付费层。
   - 运行 `run` / `watch` 时可用 `--tier auto|free|paid` 手动指定层级。
 - **本地月度预算上限**：
-  - 用量按月保存在 `~/.halcyon/usage.json`（只记 token 与预估美元，不存界面文字与密钥），跨月自动清零。
+  - 用量按月保存在 `~/.alcedra/usage.json`（只记 token 与预估美元，不存界面文字与密钥），跨月自动清零。
   - 达到 `monthly_budget_usd` 后，付费层请求会在发出前直接拦截（退出码 `2`），若已配置免费层仍可用 `--tier free` 继续免费运行。
   - 如需覆盖内置单价，可在 `config.json` 里加 `"prices": {"model-name": [input_usd_per_1m, output_usd_per_1m]}`。
 - **查看额度消耗**：
-  - 命令行：`halcyon.py usage`（或 `halcyon.py usage --json` 供 Antigravity 渲染对话内额度面板）。
-  - Antigravity 内输入 `/halcyon` 或 `--halcyon` 即可显示当月额度消耗面板。
+  - 命令行：`alcedra.py usage`（或 `alcedra.py usage --json` 供 Antigravity 渲染对话内额度面板）。
+  - Antigravity 内输入 `/alcedra` 或 `--alcedra` 即可显示当月额度消耗面板。
 
 ## 内置模型 Preset（v0.5.0）
 
@@ -80,17 +80,17 @@
 一键生成各种 Harness 的配置模板（零明文密钥）：
 
 ```bash
-halcyon.py init-config all          # 或指定 agy / antigravity / antigravity_dual / claude / codex / deepseek / minimax / kimi / qwen / openai
+alcedra.py init-config all          # 或指定 agy / antigravity / antigravity_dual / claude / codex / deepseek / minimax / kimi / qwen / openai
 ```
 
 ## 通用 MCP 与 REST Bridge（v0.5.0）
 
-- **MCP stdio Server**：`halcyon.py mcp`（适合 Claude Code、Codex、Antigravity、Cursor、开源 Harness）
-- **OpenAI-Compatible REST Bridge**：`halcyon.py serve --port 18421`（仅监听 `127.0.0.1`，自动生成 Bearer token 存入 `~/.halcyon/server.token`），暴露 `/health`、`/v1/tools`、`/v1/execute`、`/v1/frame`、`/v1/usage`、`/v1/steer`、`/v1/stop`、`/mcp`。
+- **MCP stdio Server**：`alcedra.py mcp`（适合 Claude Code、Codex、Antigravity、Cursor、开源 Harness）
+- **OpenAI-Compatible REST Bridge**：`alcedra.py serve --port 18421`（仅监听 `127.0.0.1`，自动生成 Bearer token 存入 `~/.alcedra/server.token`），暴露 `/health`、`/v1/tools`、`/v1/execute`、`/v1/frame`、`/v1/usage`、`/v1/steer`、`/v1/stop`、`/mcp`。
 - **后台零抢鼠标（Windows）**：在 `config.json` 中设 `"background": true` 或调用时传 `--background` / `"background": true`。
 
 ## 其他服务
-新建 `~/.halcyon/config.json`（Windows：`%USERPROFILE%\.halcyon\config.json`）。模型从便宜到贵排列。
+新建 `~/.alcedra/config.json`（Windows：`%USERPROFILE%\.alcedra\config.json`）。模型从便宜到贵排列。
 
 ```json
 {"api": "openai", "base_url": "https://api.example.com/v1", "key_env": "MY_API_KEY", "models": ["cheap-model", "better-model"]}

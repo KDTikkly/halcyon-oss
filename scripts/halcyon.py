@@ -4,7 +4,7 @@
 A cheap model chooses the steps (run), or the calling agent does (look, do). Python 3.8+, no packages."""
 import argparse, base64, concurrent.futures, contextlib, hashlib, hmac, http.server, io, json, os, queue, re, secrets, shutil, subprocess, sys, threading, time, types, unicodedata, urllib.error, urllib.parse, urllib.request, zipfile
 
-__version__ = "5.2.0"
+__version__ = "5.3.0"
 REPO = "KDTikkly/halcyon-oss"
 WIN, HERE = sys.platform == "win32", os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~/.halcyon"); BIN, CONFIG = os.path.join(HOME, "bin"), os.environ.get("HALCYON_CONFIG") or os.path.join(HOME, "config.json")
@@ -21,7 +21,6 @@ PRESETS = {
     "qwen": {"api": "openai", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "key_env": "DASHSCOPE_API_KEY", "models": ["qwen-plus", "qwen-vl-max"], "extra": {"enable_thinking": False}, "vision": True},
     "openai": {"api": "openai", "base_url": "https://api.openai.com/v1", "key_env": "OPENAI_API_KEY", "models": ["gpt-4.1-mini", "gpt-4o-mini"], "extra": {}, "vision": True},
     "anthropic": {"api": "anthropic", "base_url": "https://api.anthropic.com", "key_env": "ANTHROPIC_API_KEY", "models": ["claude-haiku-4-5", "claude-sonnet-4-5"], "extra": {}, "vision": True},
-    "ollama": {"api": "openai", "base_url": "http://127.0.0.1:11434/v1", "key": "ollama", "models": ["qwen2.5:7b"], "extra": {"tool_choice": "auto"}, "allow_http": True, "vision": False},
 }
 # Estimated USD per 1M tokens (input, output). Override per model via config.json "prices".
 PRICES = {
@@ -186,7 +185,7 @@ def helper_path(force=False):
 
 
 def split_route(entry):
-    if isinstance(entry, str) and entry.startswith(("free:", "paid:")): return tuple(entry.split(":", 1))
+    if isinstance(entry, str) and entry.startswith(("free:", "paid:", "agy:")): return tuple(entry.split(":", 1))
     return None, entry
 
 
@@ -216,7 +215,7 @@ def month_key(): return time.strftime("%Y-%m")
 
 
 def empty_usage(month):
-    return {"month": month, "paid_usd": 0.0, "paid_calls": 0, "paid_in": 0, "paid_out": 0, "free_calls": 0, "free_tokens": 0, "by_model": {}}
+    return {"month": month, "paid_usd": 0.0, "paid_calls": 0, "paid_in": 0, "paid_out": 0, "free_calls": 0, "free_tokens": 0, "agy_calls": 0, "agy_tokens": 0, "by_model": {}}
 
 
 def load_usage(month=None):
@@ -240,6 +239,9 @@ def record_usage(tier, model, in_tok, out_tok, usd):
             u["paid_calls"] = int(u["paid_calls"]) + 1
             u["paid_in"] = int(u["paid_in"]) + int(in_tok)
             u["paid_out"] = int(u["paid_out"]) + int(out_tok)
+        elif tier == "agy":
+            u["agy_calls"] = int(u.get("agy_calls", 0)) + 1
+            u["agy_tokens"] = int(u.get("agy_tokens", 0)) + int(in_tok) + int(out_tok)
         else:
             u["free_calls"] = int(u["free_calls"]) + 1
             u["free_tokens"] = int(u["free_tokens"]) + int(in_tok) + int(out_tok)
@@ -385,6 +387,40 @@ def provider():
     out = {**c, "key": key, "base_url": c["base_url"].rstrip("/"), "prices": prices}
     if budget is not None: out["monthly_budget_usd"] = budget
     return out
+
+
+def agy_config(a=None):
+    c = load(CONFIG)
+    if not isinstance(c, dict): c = {}
+    raw = c.get("agy") if isinstance(c.get("agy"), dict) else {}
+    req_model = getattr(a, "model", None) if a is not None else None
+    req_tier = (getattr(a, "tier", None) or "") if a is not None else ""
+    model = str((req_model if req_tier == "agy" and req_model else raw.get("model")) or "gemini-helium-low").strip() or "gemini-helium-low"
+    effort = str(raw.get("effort") or "low").strip() or "low"
+    timeout = max(15, min(180, int(raw.get("timeout") or 60)))
+    enabled = bool(raw.get("enabled", False))
+    prefer = bool(c.get("prefer_agy", False))
+    return {"model": model, "effort": effort, "timeout": timeout, "enabled": enabled, "prefer_agy": prefer}
+
+
+def task_provider(mode, a):
+    if mode not in ("run", "watch", "play"): return None
+    tier = getattr(a, "tier", "auto") or "auto"
+    if mode != "run" or tier in ("free", "paid"): return provider()
+    cfg = agy_config(a)
+    if tier == "agy":
+        if getattr(a, "send_picture", False):
+            raise Stop(2, "Antigravity CLI（--tier agy）仅支持文本界面模式；发图请用 --tier free 或 --tier paid。")
+        if not shutil.which("agy"):
+            raise Stop(2, "未找到本机 agy CLI，无法使用 --tier agy；请安装 Antigravity CLI 或改用双 Gemini API（--tier free / paid）。")
+        return {"models": [f"agy:{cfg['model']}"], "agy": cfg, "hedge": False}
+    if (cfg["enabled"] or cfg["prefer_agy"]) and not getattr(a, "send_picture", False) and shutil.which("agy"):
+        return {"models": [f"agy:{cfg['model']}"], "agy": cfg, "hedge": False}
+    p = provider()
+    if p: return p
+    if not getattr(a, "send_picture", False) and shutil.which("agy"):
+        return {"models": [f"agy:{cfg['model']}"], "agy": cfg, "hedge": False}
+    return None
 
 
 def build_chain(a, api):
@@ -592,6 +628,13 @@ def usage_summary(api=None):
         "month": u["month"],
         "config_path": CONFIG,
         "usage_path": USAGE,
+        "agy": {
+            "enabled": bool(shutil.which("agy")),
+            "model": agy_config()["model"],
+            "effort": agy_config()["effort"],
+            "calls": int(u.get("agy_calls", 0)),
+            "tokens": int(u.get("agy_tokens", 0)),
+        },
         "free": {
             "enabled": free_enabled,
             "configured": bool(api.get("free_configured")) if isinstance(api, dict) else False,
@@ -1081,7 +1124,34 @@ class Halcyon:
         user = f"Task: {self.a.task}{only}\n\nDone so far:\n{done}{notes}\n\nCurrent app: {self.title or '-'}\n<screen untrusted>\n{screen}\n</screen>"
         self.png = self.picture() if self.a.send_picture else None
         if self.png: user += "\nThe picture shows the front window. A red number 57 marks the icon with id k57. Black boxes hide private data."
+        if (self.api or {}).get("agy"):
+            return self.agy_think(user)
         return self.ask_models(user)
+
+    def agy_think(self, user):
+        start = time.monotonic()
+        try:
+            if not getattr(self, "agy", None):
+                if __package__:
+                    from .agy_model import AgyModel
+                else:
+                    from agy_model import AgyModel
+                self.agy = AgyModel(self.api["agy"])
+            self.model = f"agy:{self.agy.model}"
+            data = self.agy.plan(SYSTEM, user, TOOL["input_schema"])
+            raw = data.get("steps") if isinstance(data, dict) else None
+            allowed = TOOL["input_schema"]["properties"]["steps"]["items"]["properties"]["do"]["enum"]
+            if (not isinstance(raw, list) or not 1 <= len(raw) <= 12 or
+                    any(not isinstance(s, dict) or s.get("do") not in allowed for s in raw)):
+                raise ValueError("invalid action batch")
+            record_usage("agy", self.agy.model, 0, self.agy.last_tokens, 0.0)
+            return [dict(tidy(s), _turn=self.agy.calls) for s in raw]
+        except (OSError, ValueError, ImportError, KeyError, TypeError, IndexError, OverflowError, AttributeError) as e:
+            raise Stop(1, f"Antigravity 轻量模型调用失败（{type(e).__name__}: {e}）。可改用 --tier free / paid 或由当前对话直接调用 halcyon_look / halcyon_do。")
+        finally:
+            self.t_model += time.monotonic() - start
+            if getattr(self, "agy", None):
+                self.calls, self.tokens = self.agy.calls, self.agy.tokens
 
     def ask_models(self, user, how=None):
         patience = (how or self.HOW)[3]
@@ -1213,7 +1283,7 @@ class Halcyon:
         if do == "url":
             why = need(self.title, s, "", self.page)
             if why: self.confirm(why, text, text, s)
-            return (True, "dry run, not executed") if self.a.dry_run else self.browse(text, s.get("expect"))
+            return (True, "guide preview (not executed)" if getattr(self.a, "guide", False) else "dry run, not executed") if self.a.dry_run else self.browse(text, s.get("expect"))
         if not self.path: return False, "open an app first"
         if do in GAME_DO:
             if self.a.read_only: return False, "read-only run: game input is disabled"
@@ -1223,7 +1293,7 @@ class Halcyon:
                 time.sleep(max(10, min(5000, int(s.get("ms") or 200))) / 1000.0); self.dirty = True; return True, "waited"
             if do in ("pad_btn", "pad_stick", "pad_trigger"):
                 if s.get("risky") is True: self.confirm("模型标记为敏感操作", f"{self.name} · {do}", do, s)
-                if self.a.dry_run: return True, "dry run, not executed"
+                if self.a.dry_run: return True, "guide preview (not executed)" if getattr(self.a, "guide", False) else "dry run, not executed"
                 fc = self.ax.ask({"op": "fair"}, 10)
                 if not fc.get("ok"):
                     msg = str(fc.get("out") or "")
@@ -1244,12 +1314,12 @@ class Halcyon:
             if do == "hold":
                 why = need(self.title, {"do": "key", "text": text, "risky": s.get("risky")}, "", self.page)
                 if why: self.confirm(why, f"{self.name} · hold {text!r}", text, s)
-                if self.a.dry_run: return True, "dry run, not executed"
+                if self.a.dry_run: return True, "guide preview (not executed)" if getattr(self.a, "guide", False) else "dry run, not executed"
                 self.dirty = True
                 r = self.ax.ask({"op": "hold", "text": text, "ms": max(20, min(5000, int(s.get("ms") or 300))), "scan": bool(s.get("scan", True)), **({"bg": True} if getattr(self, "bg", False) else {})}, 30)
             else:
                 if s.get("risky") is True: self.confirm("模型标记为敏感操作", f"{self.name} · {do}", do, s)
-                if self.a.dry_run: return True, "dry run, not executed"
+                if self.a.dry_run: return True, "guide preview (not executed)" if getattr(self.a, "guide", False) else "dry run, not executed"
                 self.dirty = True
                 norm = bool(s.get("norm", True))
                 bg_opt = {"bg": True} if getattr(self, "bg", False) else {}
@@ -1285,7 +1355,8 @@ class Halcyon:
             if label.endswith("(unsure)"): return False, "this text was not read with confidence, so it is not used; ask the user"
             why = why or need(self.title, {"do": "press"}, label, self.page) or ("没有名字的图标，按下去会怎样不确定" if (drawn["kind"] == "icon" or re.fullmatch("[A-Za-z]", drawn["text"])) and not self.a.allow_icons else None)
         if why: self.confirm(why, what, label or text, s)
-        if self.a.dry_run: return True, "dry run, not executed"
+        if self.a.dry_run:
+            return (True, "guide preview (not executed)") if getattr(self.a, "guide", False) else (True, "dry run, not executed")
         if do == "press":
             target, before = link_target(label), self.front_lines()
             key = (self.path, self.here, self.sign(n))
@@ -1361,7 +1432,8 @@ class Halcyon:
             status = "dispatched; check result"
         if ok and out and (s["do"] in ("menu", "open") or out.startswith("verified ")):
             status += f" ({out[:900]})"
-        line = f"- {s['do']} {s.get('_', '')} {detail} -> {status}"
+        prefix = "[GUIDE] " if getattr(self.a, "guide", False) else "- "
+        line = f"{prefix}{s['do']} {s.get('_', '')} {detail} -> {status}"
         self.log.append(line)
         if not self.a.quiet: print(self.mask(re.sub(r"\s+", " ", line))[:900 if self.saved is not None else 400], flush=True)
         return ok, out
@@ -1726,7 +1798,8 @@ class Player(Halcyon):
         imode = getattr(self, "input_mode", "virtual" if getattr(self, "bg", False) else "physical")
         bg = bool(getattr(self, "bg", False))
         use_bg_capture = bg or imode == "gamepad"
-        empty = fails = bg_stale = 0
+        empty = fails = bg_stale = skipped_static = 0
+        min_change = max(0.0, float(getattr(self.a, "min_change", 0.0) or 0.0))
         bg_warned = False
         prev_jpg, last_mark, last_steer_t = None, None, self.began
         for turn in range(1, self.a.turns + 1):
@@ -1746,6 +1819,13 @@ class Player(Halcyon):
             hist = "\n".join(self.log[-20:]) or "(nothing)"
             notes = "\n\nNotes:\n" + "\n".join(self.notes) if self.notes else ""
             change = float(f.get("change") or 0.0)
+            if turn > 1 and min_change > 0 and change < min_change and skipped_static < 2:
+                skipped_static += 1
+                if not getattr(self.a, "quiet", False):
+                    print(f"（变化触发跳帧：change={change:.2f} < {min_change:.2f}，跳过第 {skipped_static}/2 次模型调用）", flush=True)
+                time.sleep(max(0.05, float(self.a.interval or 0.15)))
+                continue
+            skipped_static = 0
             if bg and turn > 1 and change < 0.5:
                 bg_stale += 1
             else:
@@ -1831,7 +1911,7 @@ def apply_update(target_dir=None, repo=REPO):
     check_https(zip_url, False)
     req = urllib.request.Request(zip_url, headers={"User-Agent": f"halcyon/{__version__}"})
     raw = urllib.request.urlopen(req, timeout=60).read()
-    keep = ("plugin.json", "mcp_config.json", "pyproject.toml", "assets/logo.png", "rules/AGENTS.md", "skills/halcyon/SKILL.md", "SKILL.md", "README.md", "CHANGELOG.md", "ROADMAP.md", "references/models.md", "scripts/__init__.py", "scripts/halcyon.py", "scripts/mcp-launcher.mjs", "scripts/chrome.mjs", "scripts/PROTOCOL.md", "scripts/win/HalcyonWin.cs", "scripts/mac/HalcyonMac.swift")
+    keep = ("plugin.json", "mcp_config.json", "pyproject.toml", "assets/logo.png", "rules/AGENTS.md", "agents/halcyon-pilot.md", "skills/halcyon/SKILL.md", "SKILL.md", "README.md", "CHANGELOG.md", "ROADMAP.md", "references/models.md", "references/antigravity-architecture.md", "scripts/__init__.py", "scripts/halcyon.py", "scripts/agy_model.py", "scripts/mcp-launcher.mjs", "scripts/chrome.mjs", "scripts/PROTOCOL.md", "scripts/win/HalcyonWin.cs", "scripts/mac/HalcyonMac.swift")
     updated = []
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
         prefix = zf.namelist()[0].split("/")[0] + "/"
@@ -1926,20 +2006,21 @@ HALCYON_TOOLS = [
                 "allow_app": {"type": "array", "items": {"type": "string"}},
                 "on": {"type": "array", "items": {"type": "string"}},
                 "dry_run": {"type": "boolean"},
+                "guide": {"type": "boolean", "description": "Read-only guide preview: plan and list target steps without clicking or typing"},
                 "read_only": {"type": "boolean"},
             },
         },
     },
     {
         "name": "halcyon_run",
-        "description": "Delegate a desktop app task to the configured cheap/routing LLM loop.",
+        "description": "Delegate a desktop app task (Antigravity Edition: auto uses Dual Gemini API if configured or agy gemini-helium-low zero-config; --tier agy forces Antigravity CLI; no Ollama required).",
         "inputSchema": {
             "type": "object",
             "required": ["task"],
             "properties": {
                 "task": {"type": "string"},
                 "app": {"type": "string"},
-                "tier": {"type": "string", "enum": ["auto", "free", "paid"], "default": "auto"},
+                "tier": {"type": "string", "enum": ["auto", "agy", "free", "paid"], "default": "auto"},
                 "model": {"type": "string"},
                 "turns": {"type": "integer", "default": 20},
                 "read_only": {"type": "boolean"},
@@ -1948,6 +2029,7 @@ HALCYON_TOOLS = [
                 "allow": {"type": "array", "items": {"type": "string"}},
                 "allow_app": {"type": "array", "items": {"type": "string"}},
                 "dry_run": {"type": "boolean"},
+                "guide": {"type": "boolean", "description": "Read-only guide preview: plan and list target steps without clicking or typing"},
             },
         },
     },
@@ -1969,7 +2051,9 @@ HALCYON_TOOLS = [
                 "input_mode": {"type": "string", "enum": ["virtual", "gamepad", "physical"], "default": "virtual"},
                 "stop_policy": {"type": "string", "enum": ["hotkey", "strict"], "default": "hotkey"},
                 "no_grid": {"type": "boolean"},
+                "min_change": {"type": "number", "default": 0.0, "description": "Change-triggered frame skip threshold (skips up to 2 static model calls)"},
                 "dry_run": {"type": "boolean"},
+                "guide": {"type": "boolean", "description": "Read-only guide preview: plan and list target steps without clicking or typing"},
             },
         },
     },
@@ -2060,7 +2144,9 @@ def _tool_args(mode, d):
         notes=d.get("notes") or None,
         minutes=float(d["minutes"]) if d.get("minutes") is not None else 10.0,
         every=float(d["every"]) if d.get("every") is not None else 2.0,
-        dry_run=bool(d.get("dry_run", False)),
+        dry_run=bool(d.get("dry_run", False)) or bool(d.get("guide", False)),
+        guide=bool(d.get("guide", False)),
+        min_change=float(d["min_change"]) if d.get("min_change") is not None else 0.0,
         find=str(d.get("find") or ""),
         allow=list(d.get("allow") or []),
         allow_app=list(d.get("allow_app") or []),
@@ -2122,7 +2208,7 @@ def dispatch_tool(name, arguments=None):
         os.environ["HALCYON_NO_DIALOG"] = "1"
         try:
             with contextlib.redirect_stdout(buf):
-                api = provider() if mode in ("run", "watch", "play") else None
+                api = task_provider(mode, a)
                 if mode == "watch" and not (a.file or a.app or a.notes):
                     raise Stop(2, "Provide file, app, or notes for halcyon_watch.")
                 if mode == "watch" and not api:
@@ -2377,6 +2463,19 @@ def init_config_cmd(target="all"):
         out["claude_mcp.json"] = {"mcpServers": {"halcyon": {"command": py_cmd, "args": py_args}}}
     if t in ("all", "codex"):
         out["codex_mcp.json"] = {"mcp_servers": {"halcyon": {"command": py_cmd, "args": py_args}}}
+    if t in ("all", "agy"):
+        out["agy_config.json"] = {"prefer_agy": True, "agy": {"model": "gemini-helium-low", "effort": "low", "timeout": 60}}
+    if t in ("all", "antigravity_dual"):
+        out["antigravity_dual_config.json"] = {
+            "free": {"key_env": "GEMINI_FREE_API_KEY", "models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite"]},
+            "paid": {"key_env": "GEMINI_API_KEY", "models": ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.5-flash"]},
+            "agy": {"model": "gemini-helium-low", "effort": "low"},
+            "monthly_budget_usd": 10.0,
+            "policy": "skydive",
+            "paid_modes": ["watch", "play"],
+            "paid_for_pictures": True,
+            "hedge": False,
+        }
     if t in ("all", *PRESETS.keys()):
         chosen = PRESETS.keys() if t == "all" else [t]
         out["presets"] = {}
@@ -2387,7 +2486,7 @@ def init_config_cmd(target="all"):
             if k == "gemini": cfg["monthly_budget_usd"] = 10.0
             out["presets"][k] = cfg
     if not out:
-        raise Stop(2, f"未知目标：{target}。可选：all、antigravity、claude、codex、{'、'.join(PRESETS.keys())}")
+        raise Stop(2, f"未知目标：{target}。可选：all、antigravity、agy、antigravity_dual、claude、codex、{'、'.join(PRESETS.keys())}")
     print(json.dumps(out, ensure_ascii=False, indent=2))
 
 
@@ -2401,7 +2500,7 @@ DASHBOARD_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8
 .bar-bg{width:100%;height:12px;border-radius:999px;background:var(--border);overflow:hidden;margin:10px 0 8px}.bar-fg{height:100%;background:linear-gradient(90deg,#06b6d4,#3b82f6);border-radius:999px}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:12px}.sub{border:1px solid var(--border);border-radius:10px;padding:14px}.big{font-size:22px;font-weight:700;margin:4px 0}
 table{width:100%;border-collapse:collapse;margin-top:10px;font-size:13px}th,td{padding:8px 6px;border-bottom:1px solid var(--border);text-align:left}th.r,td.r{text-align:right}
-</style></head><body><div class="wrap"><div class="card"><div class="row"><div style="font-size:18px;font-weight:700">Halcyon 实时额度看板 <span id="ver" class="badge mono">v5.2.0</span> <span id="month" class="muted mono"></span></div><span id="status" class="badge ok">● 实时刷新 (2s)</span></div>
+</style></head><body><div class="wrap"><div class="card"><div class="row"><div style="font-size:18px;font-weight:700">Halcyon 实时额度看板 <span id="ver" class="badge mono">v5.3.0</span> <span id="month" class="muted mono"></span></div><span id="status" class="badge ok">● 实时刷新 (2s)</span></div>
 <div style="margin-top:16px"><div class="row"><span class="muted">付费层预估消费 / 月度预算上限</span><span id="budgetTxt" class="mono" style="font-weight:700">-</span></div><div class="bar-bg"><div id="bar" class="bar-fg" style="width:1%"></div></div><div class="row muted"><span id="remTxt" class="mono"></span><span id="policyTxt"></span></div></div>
 <div class="grid"><div class="sub"><div class="row"><b>免费层</b><span id="freeState" class="ok"></span></div><div class="big mono">$0.00</div><div id="freeStats" class="muted mono"></div></div><div class="sub"><div class="row"><b>付费层</b><span id="paidState" class="ok"></span></div><div id="paidUsd" class="big mono">$0.0000</div><div id="paidStats" class="muted mono"></div></div></div></div>
 <div class="card"><div class="row"><b>按模型明细</b><span id="updated" class="muted mono"></span></div><table><thead><tr><th>路由 / 模型</th><th class="r">调用</th><th class="r">输入</th><th class="r">输出</th><th class="r">预估费用</th></tr></thead><tbody id="rows" class="mono"></tbody></table></div></div>
@@ -2438,6 +2537,10 @@ def setup():
     if WIN:
         print("✅ 虚拟手柄（ViGEmBus + vgamepad）可用" if vgamepad_available() else "ℹ️  虚拟手柄可选：安装 ViGEmBus + pip install vgamepad 启用 --gamepad")
         print(f"ℹ️  默认输入：{input_mode_of(None, 'play')}（不抢物理鼠标） · 停止策略：{stop_policy_of()}（热键 Ctrl+Shift+F12 / Pause）")
+    if shutil.which("agy"):
+        print(f"✅ Antigravity CLI 可用（默认轻量模型：{agy_config()['model']}，免 Ollama）")
+    else:
+        print("ℹ️  未检测到 agy CLI：可直接使用插件内置 halcyon-pilot 子 Agent（Helium Low）或双 Gemini API")
     if api and (isinstance(api.get("tiers"), dict) or api.get("monthly_budget_usd") is not None):
         s = usage_summary(api); f, pa = s["free"], s["paid"]
         if f["enabled"]:
@@ -2484,16 +2587,17 @@ def main():
         p.add_argument("--token", default="")
         p.add_argument("--allow-remote", action="store_true")
     if mode == "init-config":
-        p.add_argument("target", nargs="?", default="all", help="all / antigravity / claude / codex / gemini / deepseek / minimax / kimi / qwen / openai / ollama")
+        p.add_argument("target", nargs="?", default="all", help="all / antigravity / agy / antigravity_dual / claude / codex / gemini / deepseek / minimax / kimi / qwen / openai / anthropic")
     if mode == "run":
         p.add_argument("--send-picture", action="store_true", help="把窗口画面发给模型看图标，识别到的个人信息先涂黑（仅在用户明确同意后）"); p.add_argument("task"); p.add_argument("--model"); p.add_argument("--turns", type=int, default=20)
-        p.add_argument("--tier", choices=("auto", "free", "paid"), default="auto", help="路由层级：auto 自动分流 / free 仅免费层 / paid 仅付费层")
+        p.add_argument("--tier", choices=("auto", "agy", "free", "paid"), default="auto", help="路由层级：auto 自动分流（双 API 优先，无 Key 回退 agy）/ agy Antigravity 轻量模型 / free 仅免费层 / paid 仅付费层")
     if mode == "play":
         p.add_argument("task", help="要在游戏/画布应用里完成的目标"); p.add_argument("--model")
         p.add_argument("--tier", choices=("auto", "free", "paid"), default="auto", help="路由层级：auto 自动分流 / free 仅免费层 / paid 仅付费层")
         p.add_argument("--turns", type=int, default=30, help="最多执行多少轮观察-操作循环")
         p.add_argument("--size", type=int, default=960, help="发给视觉模型的画面最长边")
         p.add_argument("--interval", type=float, default=0.15, help="每轮之间暂停秒数（自适应动态调节）")
+        p.add_argument("--min-change", dest="min_change", type=float, default=0.0, help="变化触发阈值：连续画面变化低于该值时最多跳过 2 轮模型调用以省额度（如 0.5）")
         p.add_argument("--no-grid", action="store_true", help="不在画面上画 0..1000 坐标网格")
     if mode == "watch":
         p.add_argument("task", help="想从视频里知道什么"); p.add_argument("file", nargs="?", default="", help="视频文件；不给时用 --app 看一个窗口"); p.add_argument("--model")
@@ -2510,6 +2614,7 @@ def main():
         p.add_argument("--stop-policy", dest="stop_policy", choices=("hotkey", "strict"), default=None, help="停止策略：hotkey 仅热键 Ctrl+Shift+F12/Pause（默认）/ strict 旧版严格让权")
     if mode not in ("usage", "update", "steer", "mcp", "serve", "init-config", "dashboard"):
         p.add_argument("--app", required=mode in ("look", "do", "play"), help="从哪个应用开始"); p.add_argument("--dry-run", action="store_true", help="只看打算做什么，不执行")
+        p.add_argument("--guide", action="store_true", help="只读引导模式（借鉴 Dive Makeup/Freefall）：只规划并标注拟执行步骤，不实际点击或输入")
         p.add_argument("--find", default="", help="look 时只列包含这个词的元素")
         p.add_argument("--allow", action="append", default=[], metavar="文字", help="放行包含这段文字的敏感步骤（仅在用户明确同意后；每个只放行一步）")
         p.add_argument("--allow-app", action="append", default=[], metavar="应用"); p.add_argument("--quiet", action="store_true")
@@ -2521,6 +2626,7 @@ def main():
         p.add_argument("--show-private", action="store_true", help="不遮住手机号、邮箱、卡号等（仅在用户明确同意后）")
     if mode == "stop": os.makedirs(HOME, exist_ok=True); open(HALT, "w").close(); print("已通知正在运行的 Halcyon 停止。"); return
     a = p.parse_args(argv); a._mode = mode; t0 = time.time(); h, code, msg = None, 1, ""
+    if getattr(a, "guide", False): a.dry_run = True
     try:
         if mode == "dashboard":
             serve_dashboard(a.host, a.port); return

@@ -2,27 +2,31 @@
   <img src="assets/logo.png" width="128" height="128" alt="Halcyon anime mascot avatar" />
 </p>
 
-# Halcyon · 翠鸟
+# Halcyon · 翠鸟 v5.3.0 · Antigravity Edition
 
-给 Google Antigravity 与任意 AI Agent Harness 用的跨平台桌面操作插件：读界面文字（及可选局部 OCR / 视觉）来操作 Mac、Windows 应用、画布小游戏和长视频。
+专为 Google Antigravity 打造的超轻量跨平台桌面操作插件（`antigravity` 分支）：**零 Ollama、零本地 Qwen / GGUF / 语音依赖**，读界面文字（及可选局部 OCR / 视觉）来操作 Mac、Windows 应用、画布小游戏和长视频。
 
 ## 整体架构
 
 ```mermaid
 flowchart TB
-    client["Antigravity 插件 · 其他 Agent · 终端"] --> entry["MCP · REST · CLI"]
+    client["Google Antigravity · 其他 Agent · 终端"] --> entry["MCP · REST · CLI"]
+    client -.->|零额外 Key 轻量委派| pilot["Antigravity 子 Agent<br/>halcyon-pilot · Helium Low"]
+    pilot --> direct
     entry --> core["Halcyon · Python 任务调度"]
 
     core --> direct["look / do<br/>读取界面或执行指定步骤"]
     direct -->|steps + verify| plan["本地计划<br/>检查前置条件 · 按需操作 · 回读"]
-    core --> runMode["run<br/>桌面任务规划"]
-    core --> playMode["play<br/>连续画面与操作反馈"]
+    core --> runMode["run (--guide 只读引导)<br/>桌面任务规划或纯步骤预览"]
+    core --> playMode["play (--min-change)<br/>变化触发跳帧 · 连续操作反馈"]
     core --> watchMode["watch<br/>视频或窗口分析"]
 
-    runMode & playMode & watchMode --> router["模型路由<br/>免费层 / 付费层 · 预算检查"]
-    router <--> model["配置的文本或视觉模型"]
+    runMode & playMode & watchMode --> router["模型路由 (--tier auto|agy|free|paid)<br/>双 API 路由 / 零配置 agy · 预算检查"]
+    router <--> agy["agy CLI (--tier agy)<br/>gemini-helium-low · 零配置"]
+    router <--> api["可选双 Gemini API<br/>免费优先 / $10 兜底"]
     router -.-> usage["用量记录 · 实时看板"]
     router -->|watch| answer["时间线与问答"]
+    router -->|run --guide| guideOut["只读步骤清单（不点击不输入）"]
     router -->|run / play 动作| guard["动作检查<br/>应用限制 · 敏感操作确认 · 停止信号"]
     direct -->|do| guard
     plan --> guard
@@ -37,7 +41,14 @@ flowchart TB
     feedback -.-> core
 ```
 
-`look` 和 `do` 无需 Halcyon 额外调用模型。`run` 默认使用脱敏后的界面文字，`play` 和 `watch` 可使用本机助手采集的画面。下文以桌面任务为例说明一次操作如何完成。
+`look` 和 `do` 无需 Halcyon 额外调用模型；搭配内置 `halcyon-pilot` 子 Agent（`Model: "Gemini Helium (Low)"` / `"Gemini Hydrogen (Low)"`）即可做到**零 Ollama、零额外 API Key**。`run` 默认使用脱敏后的界面文字（加 `--guide` 仅预览步骤不动手），`play` 支持 `--min-change` 变化触发跳帧以节省配额，`watch` 可使用本机助手采集的视频画面。下文以桌面任务为例说明一次操作如何完成。
+
+## 与 `main` 分支及 Skydive 开源生态的关系
+
+- **与 `main` 分支的关系**：`main` 分支保留完整的通用发行形态（包括多模型与本地模型选项）；`antigravity` 分支面向 Google Antigravity 宿主精简重构，**彻底移除 Ollama、本地 Qwen、GGUF 权重和本地语音依赖**，保持零臃肿、开箱即用，通过内置 `halcyon-pilot` 子 Agent 与 `agy` CLI（`--tier agy`，默认 `gemini-helium-low`）即可零配置跑通，同时兼容双 Gemini API（免费层 + `$10/月` 付费兜底）。
+- **借鉴 Skydive 开源替代生态**：吸收了开源社区项目 **Freefall**、**DeskDive**、**Dive Makeup** 的实用交互思路，将其无缝集成进 Halcyon：
+  - **`--guide` / `guide: true`（只读引导预览）**：参考 Dive Makeup / Freefall，仅观察当前界面并输出可执行的步骤清单，绝不触发点击或输入，方便人工核对与教学引导。
+  - **`--min-change` / `min_change`（变化触发跳帧）**：参考 Freefall / DeskDive，在 `play` 连续帧循环中当画面变化低于阈值时自动跳过重复推理，显著降低无效 Token 消耗。
 
 ## 本地计划与自动核验
 
@@ -97,9 +108,9 @@ halcyon do --app Chrome --cdp "端口:标签页ID" --on "arxiv.org" '[{"do":"pre
 
 先下载：`git clone https://github.com/KDTikkly/halcyon-oss`，或点 Code → Download ZIP（解压后把文件夹改名为 `halcyon`）。
 
-### 方式一：作为 Antigravity Plugin 安装（推荐，v5.2.0）
+### 方式一：作为 Antigravity Plugin 安装（推荐，v5.3.0 · Antigravity Edition）
 
-打包目录内置 `plugin.json`、`mcp_config.json`、`rules/AGENTS.md`、`skills/halcyon/SKILL.md` 与 `assets/logo.png`，一键开启技能 + MCP 工具 + 安全护栏：
+打包目录内置 `plugin.json`、`mcp_config.json`、`rules/AGENTS.md`、`agents/halcyon-pilot.md`、`skills/halcyon/SKILL.md` 与 `assets/logo.png`，一键开启技能 + MCP 工具 + 轻量委派子 Agent + 安全护栏：
 
 macOS：
 
@@ -120,7 +131,7 @@ pip install .          # 或 uv tool install . / pipx install .
 halcyon setup
 halcyon mcp            # 启动标准 MCP stdio server
 halcyon serve          # 启动 127.0.0.1 OpenAI 兼容 REST + HTTP MCP Bridge
-halcyon init-config    # 生成各家模型与 Harness 的配置模板
+halcyon init-config    # 生成 agy / antigravity_dual 及各家模型配置模板
 ```
 
 ### 方式三：独立技能目录（旧版兼容）
@@ -133,7 +144,7 @@ halcyon init-config    # 生成各家模型与 Harness 的配置模板
 
 - **MCP Server（零依赖）**：`halcyon.py mcp` 暴露 `halcyon_look`、`halcyon_do`、`halcyon_run`、`halcyon_play`、`halcyon_watch`、`halcyon_steer`、`halcyon_usage`、`halcyon_stop`，兼容 Claude Code、Codex、OpenAI Agents、LangGraph、CrewAI 与开源 Harness。
 - **REST Bridge（零依赖）**：`halcyon.py serve --port 18421` 仅绑定本机 `127.0.0.1`，随机 Bearer token 写入 `~/.halcyon/server.token`，提供 `/v1/tools`、`/v1/execute`、`/v1/frame`、`/v1/usage`、`/v1/steer`、`/v1/stop`、`/mcp`。
-- **开箱即用 Preset**：支持 `gemini`、`deepseek`、`minimax`、`kimi`、`qwen`、`openai`、`anthropic`、`ollama`，只需设 `{"preset": "deepseek"}` 与环境变量（见 `references/models.md`）。
+- **开箱即用 Preset（零 Ollama）**：支持 `agy`、`antigravity_dual`、`gemini`、`deepseek`、`minimax`、`kimi`、`qwen`、`openai`、`anthropic`，已移除 `ollama`；无 API Key 时可用 `--tier agy` 零配置直连 `gemini-helium-low`，或设 `{"preset": "deepseek"}` 与环境变量（见 `references/models.md`）。
 
 ### 插件市场上架就绪（v0.5.0）
 

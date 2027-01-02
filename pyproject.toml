@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "halcyon-oss"
-version = "5.2.0"
-description = "Operate macOS and Windows desktop apps, canvas games, and long videos via accessibility text, local OCR, MCP, and REST."
+version = "5.3.0"
+description = "Antigravity Edition: lightweight zero-Ollama desktop apps, canvas games, and long videos automation via halcyon-pilot, dual Gemini API, accessibility text, local OCR, MCP, and REST."
 readme = "README.md"
 requires-python = ">=3.8"
 license = { text = "MIT" }

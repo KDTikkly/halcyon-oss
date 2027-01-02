@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "halcyon",
   "displayName": "Halcyon",
-  "version": "5.2.0",
-  "description": "Operate macOS and Windows desktop apps, canvas/single-player games (virtual mouse & ViGEmBus gamepad), and long videos via MCP, REST, and live quota dashboard.",
+  "version": "5.3.0",
+  "description": "Antigravity Edition: lightweight zero-Ollama desktop & game automation via halcyon-pilot (Helium Low), dual Gemini API, virtual mouse/gamepad, Guide preview, MCP, and live quota dashboard.",
   "logo": "assets/logo.png",
   "suggestedPrompts": [
     "Check Halcyon setup status and show this month's quota usage panel",

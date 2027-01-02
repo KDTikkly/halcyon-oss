@@ -1,5 +1,17 @@
 # Changelog
 
+## v5.3.0 (2027-01-03) — Antigravity Edition
+
+### Added & Changed
+- **独立 `antigravity` 分支（零 Ollama / 零本地大模型与语音依赖）**：保留 `main` 分支不动，专为 Google Antigravity 打造超轻量分支，彻底移除 Ollama、本地 Qwen、GGUF 与本地语音依赖。
+- **内置轻量委派子 Agent（`agents/halcyon-pilot.md`）**：面向 `Gemini Helium (Low)` / `Gemini Hydrogen (Low)` 调优，仅用 `halcyon_look` + `halcyon_do` 即可实现零 Ollama、零额外 API Key 的多步桌面操作。
+- **零依赖 `agy` CLI 模型适配器（`scripts/agy_model.py`）**：新增 `--tier agy`（默认 `gemini-helium-low` + `--effort low` + `--json-schema`），与现有双 Gemini API（免费层 `free` + `$10/月` 付费兜底 `paid`）共存；`--tier auto` 自动在双 API 与零配置 `agy` 间路由。
+- **吸收 Skydive 开源替代生态模式**：
+  - 新增 **`--guide` / `guide: true` 只读引导预览**（灵感来自 Dive Makeup / Freefall）：只读取界面并规划列出步骤，绝不真正点击或输入。
+  - 新增 **`--min-change` / `min_change` 变化触发跳帧**（灵感来自 Freefall / DeskDive）：在 `play` 模式下画面变化低于阈值时跳过重复模型调用，节省配额。
+- **配置模板与测试更新**：从 `PRESETS` 与 `init-config` 中移除 `ollama`，新增 `agy` 与 `antigravity_dual` 模板；新增 `tests/test_antigravity.py` 并纳入 CI。
+- **安全护栏保持完整**：微信/企业微信 `NEVER` 硬拦截、反作弊 `Fair()` 检测、退出码 `3` 高风险确认与 `Mask` 隐私脱敏均原样保留。
+
 ## v5.2.0 (2026-12-31)
 
 - 新增本地执行计划。CLI、MCP 和 REST 支持按目标状态操作、跳过已完成步骤、回读控件并核验最终结果。

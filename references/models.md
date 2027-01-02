@@ -2,6 +2,25 @@
 
 不配置也能用：`look` 和 `do` 由 Antigravity 自己的模型决定步骤。配置后 `run` 更快、更省。
 
+## Antigravity 轻量模型（免 Ollama / 免额外密钥）
+
+`antigravity` 分支移除了本地 Ollama / `llama-server` / GGUF，提供两条零本地大模型、零额外 API Key 的轻量路径：
+
+- **会话内 `halcyon-pilot` 子代理**：使用 Antigravity 内置轻量模型（推荐 `Gemini Helium (Low)` / `Hydrogen (Low)` / `flash_lite`）驱动 `halcyon_look` 与 `halcyon_do`，支持 v5.2.0 确定性验证计划与 `guide: true` 只读预览。
+- **CLI / MCP `--tier agy`**：通过 `scripts/agy_model.py` 调用本地 `agy` CLI（默认 `gemini-helium-low`、`effort: "low"`、`--json-schema` 单轮 JSON 规划）。可在 `~/.halcyon/config.json` 中显式开启：
+
+```json
+{
+  "prefer_agy": true,
+  "agy": {
+    "model": "gemini-helium-low",
+    "effort": "low"
+  }
+}
+```
+
+可用低成本模型包括 `gemini-helium-low`、`gemini-4-hydrogen-low`、`gemini-helium-medium`、`gemini-4-neon-low`。详见 [antigravity-architecture.md](antigravity-architecture.md)。
+
 ## Gemini（最简单）
 设置环境变量 `GEMINI_API_KEY`，重开 Antigravity 即可。默认先用 `gemini-3.1-flash-lite`，1.5 秒没有回应时同时问 `gemini-3.5-flash-lite`，谁先答用谁。
 
@@ -57,12 +76,11 @@
 | `qwen` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `DASHSCOPE_API_KEY` | `qwen-plus`, `qwen-vl-max` | 支持 |
 | `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | `gpt-4.1-mini`, `gpt-4o-mini` | 支持 |
 | `anthropic` | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` | `claude-haiku-4-5`, `claude-sonnet-4-5` | 支持 |
-| `ollama` | `http://127.0.0.1:11434/v1` | 免密钥（本机） | `qwen2.5:7b` | 仅文本 |
 
 一键生成各种 Harness 的配置模板（零明文密钥）：
 
 ```bash
-halcyon.py init-config all          # 或指定 antigravity / claude / codex / deepseek / minimax / kimi / qwen / openai / ollama
+halcyon.py init-config all          # 或指定 agy / antigravity / antigravity_dual / claude / codex / deepseek / minimax / kimi / qwen / openai
 ```
 
 ## 通用 MCP 与 REST Bridge（v0.5.0）

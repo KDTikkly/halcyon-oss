@@ -39,9 +39,9 @@ try:
         h.STEER = os.path.join(t, "steer.jsonl")
         h.SERVER_TOKEN = os.path.join(t, "server.token")
 
-        # 1. All 8 provider presets + prices + string/dict tool_choice payload
-        expected_presets = ("gemini", "deepseek", "minimax", "kimi", "qwen", "openai", "anthropic", "ollama")
-        check("all 8 presets defined", all(k in h.PRESETS for k in expected_presets))
+        # 1. All 7 cloud provider presets (no ollama on antigravity branch) + prices + string/dict tool_choice payload
+        expected_presets = ("gemini", "deepseek", "minimax", "kimi", "qwen", "openai", "anthropic")
+        check("all 7 cloud presets defined and ollama removed", all(k in h.PRESETS for k in expected_presets) and "ollama" not in h.PRESETS)
         for k in expected_presets:
             env_name = h.PRESETS[k].get("key_env")
             if env_name: os.environ[env_name] = f"test-{k}-secret"
@@ -49,8 +49,7 @@ try:
             p = h.provider()
             check(f"preset {k} resolves cleanly", isinstance(p, dict) and bool(p.get("models")) and bool(p.get("base_url")))
             m0 = p["models"][0]
-            if k != "ollama":
-                check(f"preset {k} model has explicit price", m0 in h.PRICES and h.estimate_cost(m0, 1000, 1000) > 0)
+            check(f"preset {k} model has explicit price", m0 in h.PRICES and h.estimate_cost(m0, 1000, 1000) > 0)
 
         # Verify request() accepts string tool_choice (DeepSeek "required") without crashing
         captured_bodies = []
@@ -227,6 +226,10 @@ try:
         check("rules/AGENTS.md has no YAML frontmatter", not rules_txt.startswith("---"))
         sk_txt = open(os.path.join(ROOT, "skills", "halcyon", "SKILL.md"), encoding="utf-8").read()
         check("skills/halcyon/SKILL.md name matches folder", bool(re.search(r"^name:\s*halcyon\s*$", sk_txt, re.M)))
+        agent_path = os.path.join(ROOT, "agents", "halcyon-pilot.md")
+        check("agents/halcyon-pilot.md exists with name", os.path.exists(agent_path) and bool(re.search(r"^name:\s*halcyon-pilot\s*$", open(agent_path, encoding="utf-8").read(), re.M)))
+        run_tool = next(x for x in tl["result"]["tools"] if x["name"] == "halcyon_run")
+        check("halcyon_run supports agy tier and guide preview", run_tool["inputSchema"]["properties"]["tier"]["enum"] == ["auto", "agy", "free", "paid"] and "guide" in run_tool["inputSchema"]["properties"])
         pyp_txt = open(os.path.join(ROOT, "pyproject.toml"), encoding="utf-8").read()
         check("pyproject.toml version matches halcyon.__version__", f'version = "{h.__version__}"' in pyp_txt)
 finally:

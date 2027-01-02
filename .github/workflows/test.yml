@@ -26,6 +26,7 @@ jobs:
       - run: python tests/test_routing.py
       - run: python tests/test_game.py
       - run: python tests/test_universal.py
+      - run: python tests/test_antigravity.py
       - run: python scripts/halcyon.py setup
       - run: python tests/smoke_windows.py
       - uses: actions/upload-artifact@v7
@@ -45,6 +46,7 @@ jobs:
       - run: python3 tests/test_routing.py
       - run: python3 tests/test_game.py
       - run: python3 tests/test_universal.py
+      - run: python3 tests/test_antigravity.py
       - run: swiftc -swift-version 5 -O scripts/mac/HalcyonMac.swift -o /tmp/halcyon-mac
       - name: Cross-compile the Apple Silicon helper on Intel
         if: runner.arch == 'X64'
